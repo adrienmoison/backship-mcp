@@ -1,0 +1,72 @@
+# ============================================================================
+# Demo seller personas  --  PRODUCT-OWNED FILE (optional)
+# ============================================================================
+# There is no live connection to BackShip enrollment data yet, so this file
+# lets you demo realistic conversation scenarios end to end.
+#
+# Every response built from this file is tagged `data_source: mock` so it can
+# never be mistaken for production data.
+#
+# Delete this file and the enrollment tool will honestly answer "unknown"
+# instead of making something up.
+# ============================================================================
+
+sellers:
+
+  # Scenario 1: the core adoption target. Eligible, not subscribed.
+  SELLER_FR_NOT_ENROLLED:
+    display_name: Tech Limited
+    origin_country: FR
+    enrolled: false
+    fulfilment_model: own_warehouse
+    main_category: smartphone
+    monthly_parcels: 420
+    configured_destinations: []
+    regular_pickup: false
+    premium_protection: false
+    notes: Eligible and high volume, but has never subscribed. Primary adoption target.
+
+  # Scenario 2: subscribed but setup left half-finished -- a very common
+  # failure mode, and the reason sellers think BackShip "does not work".
+  SELLER_FR_PARTIAL:
+    display_name: Reborn Devices
+    origin_country: FR
+    enrolled: true
+    fulfilment_model: own_warehouse
+    main_category: laptop
+    monthly_parcels: 150
+    configured_destinations: [FR]
+    regular_pickup: false
+    premium_protection: false
+    notes: >-
+      Subscribed but only configured France. Cannot ship cross-border with
+      BackShip until more destinations are added in the Back Office.
+
+  # Scenario 3: fully set up. Used to test upsell / support flows.
+  SELLER_ES_FULL:
+    display_name: Iberia Refurb
+    origin_country: ES
+    enrolled: true
+    fulfilment_model: own_warehouse
+    main_category: smartphone
+    monthly_parcels: 900
+    configured_destinations: [ES, FR, PT, IT]
+    regular_pickup: true
+    premium_protection: true
+    notes: Fully onboarded reference seller.
+
+  # Scenario 4: structurally excluded. Tests that the bot says no honestly
+  # instead of pushing an impossible onboarding flow.
+  SELLER_US_INELIGIBLE:
+    display_name: Pacific Renewed
+    origin_country: US
+    enrolled: false
+    fulfilment_model: third_party_logistics
+    main_category: smartphone
+    monthly_parcels: 1200
+    configured_destinations: []
+    regular_pickup: false
+    premium_protection: false
+    notes: >-
+      US origin and 3PL fulfilment. Structurally out of scope for BackShip
+      today. The bot must not try to onboard this seller.

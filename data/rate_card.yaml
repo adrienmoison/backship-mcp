@@ -1,0 +1,156 @@
+# ============================================================================
+# BackShip rate card  --  PRODUCT-OWNED FILE
+# ============================================================================
+# This is the file a PM edits. No code changes needed.
+#
+# WHY THIS FILE EXISTS
+# There is no BackShip quote/pricing API at Back Market. Prices are
+# carrier-cost-plus-margin and are only computed at billing time, 22-30 days
+# after the shipment. Meanwhile "price opacity" is the #1 stated reason
+# eligible sellers do not subscribe to BackShip. So this file is a deliberate
+# product artefact: the best available answer, served honestly, with its
+# uncertainty attached.
+#
+# EVERY NUMBER BELOW IS DIRECTIONAL AND MUST BE REPLACED.
+# Source: 2021 BackShip commercial deck (via Dust / Confluence).
+# Owner to confirm with: Shipping Core squad (Etienne de Lachadenede,
+# Nicolas Dufour for billing).
+# ============================================================================
+
+meta:
+  # Bump this when you change any number. It is surfaced to the seller.
+  version: "2021-deck-directional"
+  currency: EUR
+  tax: excluding_tax
+  # Shown verbatim to the seller on EVERY pricing answer. Do not remove.
+  disclaimer: >-
+    These are indicative estimates only, based on a 2021 internal rate study.
+    They are not a quote and not contractual. Your actual BackShip charge is
+    the real carrier cost plus a Back Market margin, and depends on your own
+    volume, the live carrier rate, and fuel surcharges at the time of
+    shipment. Confirm your applicable rates in your Back Office or by opening
+    a request in the Seller Support Center.
+  confidence: low
+  # A real pricing grid and per-market calculator were scoped for Q3 2026 by
+  # Product Marketing + Design + Shipping Core, but as of the Oct 2026
+  # Confluence revision they are still TBA and not live. When they ship, this
+  # whole file should be replaced by (or generated from) that source.
+  official_pricing_tool_status: >-
+    A BackShip pricing grid and per-market pricing calculator are in
+    development but not yet available. Until then there is no self-serve way to
+    get an exact rate; use your Back Office or the Seller Support Center.
+  # Honest flag: the source deck prices cross-border BELOW domestic, which is
+  # counter-intuitive and probably a data-quality artefact of the 2021 study.
+  # Flagged so nobody treats these as ground truth.
+  known_data_quality_issues:
+    - >-
+      Source figures show FR->Europe cheaper than FR->FR. This is unexplained
+      and likely an error in the original study. Treat cross-border estimates
+      with extra caution.
+
+# ---------------------------------------------------------------------------
+# Base estimates, keyed by route then product class.
+# route: "<ORIGIN>-><DESTINATION>", or "<ORIGIN>->EU" as the catch-all for
+# any supported European destination that has no specific entry.
+# ---------------------------------------------------------------------------
+routes:
+  "FR->FR":
+    label: France to France (domestic)
+    products:
+      smartphone: 8.86
+      laptop: 10.01
+  "FR->EU":
+    label: France to any supported European destination
+    products:
+      smartphone: 7.65
+      laptop: 8.74
+
+# Product classes the tool understands. `aliases` lets a seller say "iPhone"
+# or "tablet" and still get matched to the nearest priced class.
+product_classes:
+  smartphone:
+    label: Smartphone
+    aliases: [phone, iphone, mobile, smartphones, telephone, galaxy, pixel]
+  laptop:
+    label: Laptop
+    # Tablets and consoles are priced as laptops until we have real data.
+    # This is an assumption, and the tool says so.
+    aliases: [macbook, notebook, computer, pc, tablet, ipad, console]
+
+# ---------------------------------------------------------------------------
+# Add-ons applied on top of the base estimate.
+# ---------------------------------------------------------------------------
+surcharges:
+  fuel:
+    label: Fuel surcharge
+    type: percentage_of_base
+    value: 1.0
+    always_applied: true
+    note: Carrier fuel surcharges vary month to month.
+
+insurance:
+  label: Premium Protection (optional ad valorem insurance)
+  type: percentage_of_declared_value
+  value: 0.86
+  optional: true
+  # Above this product value the insurance terms differ. Confirm with Shipping Core.
+  high_value_threshold: 270
+  high_value_note: >-
+    Above 270 EUR product value, Premium Protection coverage rules differ.
+    The threshold is confirmed, but the exact high-value rate is not
+    documented and must be confirmed with the Shipping Core squad.
+  threshold_confidence: high
+
+# ---------------------------------------------------------------------------
+# How BackShip billing actually works. This is HIGH confidence and is the
+# most valuable thing the pricing tool can tell a seller, because billing
+# opacity is a top-3 adoption blocker.
+# ---------------------------------------------------------------------------
+billing_model:
+  confidence: high
+  model: carrier_cost_plus_margin
+  subscription: false
+  billed: per_shipment
+  billing_cycle: monthly_in_arrears
+  # Latency is getting worse, not better. Telling sellers the real number is
+  # better than letting them discover it on an invoice.
+  invoice_latency_days: "about 30 in H1 2026, after Back Market receives the carrier invoice"
+  invoice_latency_trend:
+    "2023-2024": "16-18 days (median)"
+    "2025": "22-24 days"
+    "H1 2026": "30 days"
+  margin_note: >-
+    Back Market applies a margin on top of the real carrier cost. The margin
+    is applied at the most granular rule available: seller-specific, then
+    carrier-specific, then tradeline, then global. Higher-volume sellers get
+    better margin conditions.
+  price_drivers:
+    - Origin country and destination country (the "tradeline")
+    - Carrier and service level (e.g. DHL Express vs DPD standard)
+    - Weight, volumetric weight, parcel dimensions and product category
+    - Your own monthly BackShip volume
+    - Fuel and carrier-specific surcharges
+    - Premium Protection, if you opt in
+  # From the H2 2025 billing review. Telling sellers this up front is what
+  # builds trust, even though it is unflattering.
+  observed_accuracy:
+    period: 2026 year-to-date (through 10 August)
+    within_5_pct_of_prediction: 37.32
+    mean_overshoot_pct: 5.4
+    note: >-
+      In 2026 to date only 37.3% of shipments were billed within 5% of the
+      predicted amount, and actual charges ran about 5.4% above prediction
+      (roughly 408k EUR). H2 2025 was almost identical at 36.7% and +5.4%, so
+      this is a stable characteristic of the service rather than a blip. Expect
+      month-to-month variation on the same product.
+    history:
+      "H2 2025": { within_5_pct: 36.66, overshoot_pct: 5.4, overshoot_eur: 451000 }
+      "2026 YTD": { within_5_pct: 37.32, overshoot_pct: 5.4, overshoot_eur: 408000 }
+  # Billing exceptions are rare, which is worth saying: the problem is
+  # predictability, not systematic error.
+  billing_exceptions:
+    period: H2 2025
+    adjusted_shipments: 122
+    total_shipments: 513337
+    share_pct: 0.02
+    net_adjustment_eur: 10600

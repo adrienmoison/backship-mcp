@@ -1,0 +1,165 @@
+# ============================================================================
+# BackShip coverage matrix  --  PRODUCT-OWNED FILE
+# ============================================================================
+# Which countries, flows and carriers BackShip supports.
+#
+# HONESTY RULE applied throughout: we only assert what we have evidence for.
+# The per-country carrier breakdown lives in two screenshots inside an SSC
+# article, so it is NOT machine-readable and is NOT encoded here. The
+# eligibility tool therefore answers at country level (high confidence) and
+# points the seller to their Back Office for the exact carrier list, which is
+# both true and actionable. Do not invent carrier/country pairs here.
+# ============================================================================
+
+meta:
+  version: "2026-11"
+  confidence: high
+  source: 'Confluence "BackShip: Overview & Current State" + SSC articles'
+  owner: Shipping Core squad
+
+# ---------------------------------------------------------------------------
+# Forward shipping (seller -> customer).
+# "origin_and_destination" = a seller based here can use BackShip, AND
+# parcels can be sent here.
+# ---------------------------------------------------------------------------
+forward:
+  origin_and_destination:
+    - { code: FR, name: France }
+    - { code: DE, name: Germany }
+    - { code: ES, name: Spain }
+    - { code: GB, name: United Kingdom, aliases: [UK] }
+    - { code: IT, name: Italy }
+    - { code: BE, name: Belgium }
+    - { code: NL, name: Netherlands }
+    - { code: PT, name: Portugal }
+    - { code: AT, name: Austria }
+    - { code: IE, name: Ireland }
+    - { code: SE, name: Sweden }
+    - { code: FI, name: Finland }
+    - { code: GR, name: Greece }
+    - { code: SK, name: Slovakia }
+  # Parcels can be delivered here, but a seller based here cannot ship with BackShip.
+  destination_only:
+    - { code: RO, name: Romania }
+    - { code: BG, name: Bulgaria }
+  # Explicitly NOT supported for forward shipping.
+  unsupported:
+    - code: US
+      name: United States
+      reason: >-
+        BackShip outbound shipping is effectively unavailable in the US: it was
+        discontinued in favour of ShipStation, and 2025 attachment was 0.4%
+        (6k of 1.26M parcels). US sellers CAN still use BackShip for returns
+        and trade-in. This is a known strategic gap, not an oversight.
+      returns_and_trade_in_available: true
+      confidence: medium
+
+# ---------------------------------------------------------------------------
+# Returns (customer -> seller) and trade-in flows.
+# ---------------------------------------------------------------------------
+returns:
+  available_in: all_forward_origin_countries
+  # Confirmed: the US has returns and trade-in even though outbound is not viable.
+  plus_us: true
+  note: >-
+    Since 1 April 2023 sellers pay no additional fee for customer returns,
+    except for accessories and large or heavy items. Return labels are
+    generated from the after-sales conversation with the "Generate a return
+    label" button, and are sent to the customer automatically with packaging
+    and drop-off instructions.
+  confidence: high
+
+trade_in:
+  available_in: all_forward_origin_countries
+  note: Trade-in may follow a separate fee mechanism (fixed logistics fee).
+  confidence: medium
+
+# ---------------------------------------------------------------------------
+# Carriers BackShip can route to. This is the full known list across all
+# markets -- NOT the list available to any single seller.
+# ---------------------------------------------------------------------------
+# Back Market negotiates with 9 carriers in total. Seven are named in the
+# sources; the remaining two are not documented, so they are not invented here.
+carrier_count: 9
+carriers:
+  - DHL Express
+  - UPS
+  - Chronopost
+  - Colissimo
+  - DPD
+  - Correos Express
+  - Royal Mail
+carriers_note: >-
+  The carriers actually available to you depend on your origin country, the
+  destination country and your account configuration. France currently has
+  the widest carrier choice. Your exact options are listed in your Back
+  Office under Options > Shipping, per destination country.
+
+# ---------------------------------------------------------------------------
+# Collection points (drop-off instead of pickup). Only where evidenced.
+# ---------------------------------------------------------------------------
+collection_points:
+  - country: GB
+    carrier: DPD
+    seller_adoption_pct: 29.30
+    listing_adoption_pct: 24.90
+    measured: Week of 24-30 August 2026
+    confidence: high
+  - country: FR
+    carrier: Chronopost
+    seller_adoption_pct: 22.74
+    listing_adoption_pct: 7.72
+    measured: Week of 24-30 August 2026
+    confidence: high
+    note: >-
+      In France, seller adoption far outruns listing coverage (22.7% vs 7.7%),
+      so sellers switch it on but it rarely reaches their listings.
+collection_points_note: >-
+  Collection points are only available to sellers already subscribed to
+  BackShip. They are configured like any other delivery option, with no extra
+  information required.
+
+# ---------------------------------------------------------------------------
+# Regular pickup (daily collection at your address).
+# ---------------------------------------------------------------------------
+regular_pickup:
+  available: true
+  setup_lead_time: approximately 7 business days
+  requires_support_request: true
+  note: >-
+    Carrier-specific volume requirements apply. With UPS, confirming an order
+    automatically schedules a pickup for the next business day.
+  confidence: high
+
+# ---------------------------------------------------------------------------
+# Known structural exclusions. The eligibility tool uses these to tell a
+# seller honestly that BackShip is not for them, rather than pushing them
+# into a flow that will fail. Roughly 57% of marketplace volume sits here.
+# ---------------------------------------------------------------------------
+structural_exclusions:
+  - id: third_party_logistics
+    label: Sellers fulfilling through their own 3PL or as a Global Seller
+    reason: >-
+      These sellers use their own carrier contracts and there is currently no
+      technical path to switch them to BackShip labels.
+    share_of_volume_pct: 24
+  - id: us_apac_origin
+    label: Sellers based in the US or APAC
+    reason: No competitive BackShip offering exists for these origins today.
+    share_of_volume_pct: 18
+  - id: accessories_only
+    label: Sellers shipping mainly accessories
+    reason: >-
+      Accessories need low-cost small-parcel services (tracked-letter type)
+      that BackShip does not currently offer.
+    share_of_volume_pct: 12
+  - id: multi_marketplace_consolidated
+    label: Sellers wanting one shipping setup across all marketplaces
+    reason: >-
+      BackShip labels only cover Back Market orders, so it cannot consolidate
+      shipping across a seller's other sales channels.
+  - id: integrator_dependent
+    label: Sellers operating through a logistics integrator (e.g. Shippingbo)
+    reason: >-
+      BackShip labels cannot yet be generated inside these integrators'
+      workflows. An integration is under evaluation but not available.

@@ -1,0 +1,934 @@
+"""BackShip tool implementations and the MCP tool registry.
+
+All business facts live in the YAML files under ``data/``. This module only
+contains logic: resolving countries and product classes, assembling a price
+estimate, evaluating eligibility rules, and formatting journeys.
+
+Design rules enforced here:
+
+1. Never invent a number. If the rate card has no entry for a route, say so
+   and explain where the seller can get the real figure.
+2. Always attach the uncertainty. Pricing answers carry the rate-card
+   disclaimer, the confidence level and the observed billing variance.
+3. Say no clearly. A structurally excluded seller gets a direct answer, not
+   an onboarding flow that cannot succeed.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Callable
+
+from backship_mcp import countries, data
+
+# ---------------------------------------------------------------------------
+# Shared helpers
+# ---------------------------------------------------------------------------
+
+
+def _forward_groups() -> tuple[set[str], set[str], dict[str, dict[str, Any]]]:
+    """Return (origin_and_destination codes, destination_only codes, unsupported by code)."""
+    forward = data.coverage().get("forward", {}) or {}
+    both = {
+        str(e["code"]).upper()
+        for e in (forward.get("origin_and_destination") or [])
+        if e.get("code")
+    }
+    dest_only = {
+        str(e["code"]).upper()
+        for e in (forward.get("destination_only") or [])
+        if e.get("code")
+    }
+    unsupported = {
+        str(e["code"]).upper(): e
+        for e in (forward.get("unsupported") or [])
+        if e.get("code")
+    }
+    return both, dest_only, unsupported
+
+
+def _resolve_product_class(product_type: str | None) -> str | None:
+    """Match free text like "iPhone 13" to a priced product class."""
+    if not product_type:
+        return None
+    classes = data.rate_card().get("product_classes", {}) or {}
+    needle = str(product_type).strip().lower()
+
+    for key, spec in classes.items():
+        if needle == key.lower() or needle == str(spec.get("label", "")).lower():
+            return key
+        for alias in spec.get("aliases") or []:
+            if needle == str(alias).lower():
+                return key
+
+    # Fall back to substring matching so "iPhone 13 Pro" still resolves.
+    for key, spec in classes.items():
+        candidates = [key, str(spec.get("label", ""))] + [
+            str(a) for a in (spec.get("aliases") or [])
+        ]
+        for candidate in candidates:
+            candidate = candidate.lower()
+            if candidate and candidate in needle:
+                return key
+    return None
+
+
+def _link(key: str | None) -> str | None:
+    if not key:
+        return None
+    links = data.onboarding().get("links", {}) or {}
+    value = links.get(key)
+    return str(value) if value else None
+
+
+def _money(value: float) -> float:
+    return round(value + 1e-9, 2)
+
+
+# ---------------------------------------------------------------------------
+# Tool: get_backship_pricing
+# ---------------------------------------------------------------------------
+
+
+def get_backship_pricing(
+    destination_country: str,
+    product_type: str,
+    origin_country: str = "FR",
+    declared_value_eur: float | None = None,
+    include_premium_protection: bool = False,
+    **_: Any,
+) -> dict[str, Any]:
+    card = data.rate_card()
+    meta = card.get("meta", {}) or {}
+    billing = card.get("billing_model", {}) or {}
+
+    # Everything a seller should know regardless of whether we can quote.
+    context: dict[str, Any] = {
+        "rate_card_version": meta.get("version"),
+        "confidence": meta.get("confidence"),
+        "disclaimer": meta.get("disclaimer"),
+        "how_backship_is_priced": {
+            "model": billing.get("model"),
+            "subscription": billing.get("subscription"),
+            "billing_cycle": billing.get("billing_cycle"),
+            "invoice_latency_days": billing.get("invoice_latency_days"),
+            "margin_note": billing.get("margin_note"),
+            "price_drivers": billing.get("price_drivers"),
+            "observed_accuracy": billing.get("observed_accuracy"),
+        },
+        "where_to_get_your_real_rate": [
+            "Your Back Office, under Options > Shipping, for your activated routes.",
+            f"A Seller Support Center request: {_link('submit_request')}",
+        ],
+    }
+
+    origin = countries.resolve(origin_country)
+    destination = countries.resolve(destination_country)
+
+    if origin is None:
+        return {
+            "estimate_available": False,
+            "reason": "unrecognised_origin_country",
+            "message": f"I could not recognise the origin country '{origin_country}'.",
+            **context,
+        }
+    if destination is None:
+        return {
+            "estimate_available": False,
+            "reason": "unrecognised_destination_country",
+            "message": f"I could not recognise the destination country '{destination_country}'.",
+            **context,
+        }
+
+    both, dest_only, unsupported = _forward_groups()
+
+    if origin in unsupported:
+        return {
+            "estimate_available": False,
+            "reason": "origin_not_supported",
+            "message": (
+                f"BackShip outbound shipping is not available from "
+                f"{countries.display_name(origin)}."
+            ),
+            "detail": unsupported[origin].get("reason"),
+            **context,
+        }
+    if origin not in both:
+        hint = (
+            f"{countries.display_name(origin)} is a BackShip destination, but not a "
+            "supported origin, so you cannot ship from there with BackShip."
+            if origin in dest_only
+            else f"{countries.display_name(origin)} is not a supported BackShip origin country."
+        )
+        return {
+            "estimate_available": False,
+            "reason": "origin_not_supported",
+            "message": hint,
+            **context,
+        }
+    if destination not in both and destination not in dest_only:
+        return {
+            "estimate_available": False,
+            "reason": "destination_not_supported",
+            "message": (
+                f"BackShip does not currently deliver to "
+                f"{countries.display_name(destination)}."
+            ),
+            **context,
+        }
+
+    product_class = _resolve_product_class(product_type)
+    if product_class is None:
+        known = sorted((card.get("product_classes") or {}).keys())
+        return {
+            "estimate_available": False,
+            "reason": "unknown_product_type",
+            "message": (
+                f"I do not have an indicative rate for '{product_type}'. "
+                f"I can estimate for: {', '.join(known)}."
+            ),
+            **context,
+        }
+
+    # Find the most specific route we have a rate for: exact pair, then the
+    # origin's catch-all for European destinations.
+    routes = card.get("routes", {}) or {}
+    exact_key = f"{origin}->{destination}"
+    catch_all_key = f"{origin}->EU"
+    route_key = None
+    if exact_key in routes:
+        route_key = exact_key
+    elif catch_all_key in routes and destination != origin:
+        route_key = catch_all_key
+
+    if route_key is None:
+        return {
+            "estimate_available": False,
+            "reason": "no_rate_data_for_route",
+            "message": (
+                f"BackShip supports {countries.display_name(origin)} to "
+                f"{countries.display_name(destination)}, but I have no indicative "
+                "rate for that route. I can still explain how the price is built "
+                "and where to find your real rate."
+            ),
+            "route": {"origin": origin, "destination": destination},
+            "priced_routes_available": sorted(routes.keys()),
+            **context,
+        }
+
+    route = routes[route_key] or {}
+    base = (route.get("products") or {}).get(product_class)
+    if base is None:
+        return {
+            "estimate_available": False,
+            "reason": "no_rate_data_for_product_on_route",
+            "message": (
+                f"I have no indicative rate for {product_class} on "
+                f"{route.get('label') or route_key}."
+            ),
+            **context,
+        }
+
+    base = float(base)
+    lines: list[dict[str, Any]] = [
+        {
+            "label": f"Base shipping estimate ({product_class})",
+            "amount_eur": _money(base),
+        }
+    ]
+    total = base
+
+    fuel = (card.get("surcharges", {}) or {}).get("fuel") or {}
+    if fuel.get("always_applied"):
+        fuel_amount = base * float(fuel.get("value", 0)) / 100.0
+        total += fuel_amount
+        lines.append(
+            {
+                "label": f"{fuel.get('label', 'Fuel surcharge')} "
+                f"({fuel.get('value')}% of base)",
+                "amount_eur": _money(fuel_amount),
+                "note": fuel.get("note"),
+            }
+        )
+
+    insurance_cfg = card.get("insurance", {}) or {}
+    insurance_note: str | None = None
+    if include_premium_protection:
+        if declared_value_eur is None:
+            insurance_note = (
+                "Premium Protection is priced on the declared product value, which "
+                "you did not provide, so it is not included in this total."
+            )
+        else:
+            declared = float(declared_value_eur)
+            insurance_amount = declared * float(insurance_cfg.get("value", 0)) / 100.0
+            total += insurance_amount
+            line: dict[str, Any] = {
+                "label": f"{insurance_cfg.get('label', 'Premium Protection')} "
+                f"({insurance_cfg.get('value')}% of {_money(declared)} EUR)",
+                "amount_eur": _money(insurance_amount),
+            }
+            threshold = insurance_cfg.get("high_value_threshold")
+            if threshold is not None and declared > float(threshold):
+                line["warning"] = insurance_cfg.get("high_value_note")
+            lines.append(line)
+
+    # Range derived from the real H2 2025 billing variance recorded in the
+    # rate card: a 5% accuracy band on the low side, and that band plus the
+    # observed mean overshoot on the high side. Documented so it is auditable.
+    accuracy = billing.get("observed_accuracy", {}) or {}
+    overshoot = float(accuracy.get("mean_overshoot_pct") or 0.0)
+    low = total * 0.95
+    high = total * (1.0 + (5.0 + overshoot) / 100.0)
+
+    result: dict[str, Any] = {
+        "estimate_available": True,
+        "route": {
+            "origin": origin,
+            "origin_name": countries.display_name(origin),
+            "destination": destination,
+            "destination_name": countries.display_name(destination),
+            "rate_card_route": route_key,
+            "rate_card_route_label": route.get("label"),
+            "is_catch_all_rate": route_key == catch_all_key,
+        },
+        "product_class": product_class,
+        "currency": meta.get("currency", "EUR"),
+        "tax": meta.get("tax", "excluding_tax"),
+        "breakdown": lines,
+        "estimate_total_eur": _money(total),
+        "likely_billed_range_eur": [_money(low), _money(high)],
+        "range_basis": (
+            "Derived from observed BackShip billing variance: actual charges in "
+            f"H2 2025 averaged {overshoot}% above prediction and only "
+            f"{accuracy.get('within_5_pct_of_prediction')}% of shipments landed "
+            "within 5% of the predicted amount."
+        ),
+        **context,
+    }
+    if insurance_note:
+        result["premium_protection_note"] = insurance_note
+    issues = meta.get("known_data_quality_issues")
+    if issues:
+        result["data_quality_warnings"] = issues
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Tool: check_backship_eligibility
+# ---------------------------------------------------------------------------
+
+
+def check_backship_eligibility(
+    origin_country: str,
+    destination_country: str | None = None,
+    fulfilment_model: str | None = None,
+    product_category: str | None = None,
+    uses_logistics_integrator: bool | None = None,
+    **_: Any,
+) -> dict[str, Any]:
+    cov = data.coverage()
+    origin = countries.resolve(origin_country)
+    if origin is None:
+        return {
+            "eligible": None,
+            "reason": "unrecognised_origin_country",
+            "message": f"I could not recognise the country '{origin_country}'.",
+        }
+
+    both, dest_only, unsupported = _forward_groups()
+    blockers: list[dict[str, Any]] = []
+    # Flows that remain open even when outbound shipping is blocked. The US is
+    # the live case: outbound was discontinued, but returns and trade-in work.
+    partial_flows: dict[str, bool] = {}
+
+    if origin in unsupported:
+        entry = unsupported[origin]
+        blockers.append(
+            {
+                "id": "origin_unsupported",
+                "message": (
+                    f"BackShip outbound shipping is not available from "
+                    f"{countries.display_name(origin)}."
+                ),
+                "detail": entry.get("reason"),
+            }
+        )
+        if entry.get("returns_and_trade_in_available"):
+            partial_flows = {"returns": True, "trade_in": True}
+    elif origin in dest_only:
+        blockers.append(
+            {
+                "id": "origin_destination_only",
+                "message": (
+                    f"{countries.display_name(origin)} can receive BackShip parcels, "
+                    "but sellers based there cannot ship with BackShip."
+                ),
+            }
+        )
+    elif origin not in both:
+        blockers.append(
+            {
+                "id": "origin_unsupported",
+                "message": (
+                    f"{countries.display_name(origin)} is not a supported BackShip "
+                    "origin country."
+                ),
+            }
+        )
+
+    destination = None
+    if destination_country:
+        destination = countries.resolve(destination_country)
+        if destination is None:
+            blockers.append(
+                {
+                    "id": "destination_unrecognised",
+                    "message": f"I could not recognise the destination '{destination_country}'.",
+                }
+            )
+        elif destination not in both and destination not in dest_only:
+            blockers.append(
+                {
+                    "id": "destination_unsupported",
+                    "message": (
+                        f"BackShip does not currently deliver to "
+                        f"{countries.display_name(destination)}."
+                    ),
+                }
+            )
+
+    # Structural exclusions, matched from the coverage file so a PM can edit
+    # the wording without touching code.
+    exclusions = {
+        str(e.get("id")): e for e in (cov.get("structural_exclusions") or [])
+    }
+
+    def add_exclusion(key: str) -> None:
+        entry = exclusions.get(key)
+        if entry:
+            blockers.append(
+                {
+                    "id": key,
+                    "message": entry.get("label"),
+                    "detail": entry.get("reason"),
+                }
+            )
+
+    model = (fulfilment_model or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if model in {"third_party_logistics", "3pl", "global_seller", "globalseller"}:
+        add_exclusion("third_party_logistics")
+
+    category = (product_category or "").strip().lower()
+    if category in {"accessory", "accessories"}:
+        add_exclusion("accessories_only")
+
+    if uses_logistics_integrator:
+        add_exclusion("integrator_dependent")
+
+    eligible = not blockers
+    result: dict[str, Any] = {
+        "eligible": eligible,
+        "origin": {"code": origin, "name": countries.display_name(origin)},
+        "coverage_version": (cov.get("meta", {}) or {}).get("version"),
+    }
+    if destination:
+        result["destination"] = {
+            "code": destination,
+            "name": countries.display_name(destination),
+        }
+    if blockers:
+        result["blockers"] = blockers
+        result["message"] = (
+            "BackShip is not available for this setup today. "
+            "Here is exactly why, so you do not waste time on it."
+        )
+        result["alternatives"] = [
+            "Keep your current carrier contract for these routes.",
+            f"If your situation changes, check the BackShip hub: {_link('topic_hub')}",
+        ]
+        # Never close the door entirely when part of the service still applies.
+        if partial_flows:
+            result["partially_available"] = True
+            result["still_available_to_you"] = partial_flows
+            result["message"] = (
+                "BackShip cannot handle your outbound shipping, but part of the "
+                "service is still open to you. Here is the full picture."
+            )
+            result["alternatives"].insert(
+                0,
+                "You can still use BackShip for customer returns and trade-in, "
+                "even though outbound shipping is not available from your country.",
+            )
+    else:
+        result["message"] = (
+            f"BackShip is available for sellers based in "
+            f"{countries.display_name(origin)}."
+        )
+        result["supported_destinations"] = sorted(both | dest_only)
+        result["next_step"] = "Ask me to walk you through activating BackShip."
+
+    # True and actionable, instead of guessing carrier/country pairs.
+    result["carriers"] = {
+        "known_carriers": cov.get("carriers"),
+        "note": cov.get("carriers_note"),
+    }
+    result["available_flows"] = {
+        "forward_shipping": origin in both,
+        "returns": origin in both or bool(partial_flows.get("returns")),
+        "trade_in": origin in both or bool(partial_flows.get("trade_in")),
+        "collection_points": [
+            cp
+            for cp in (cov.get("collection_points") or [])
+            if str(cp.get("country", "")).upper() == origin
+        ],
+        "regular_pickup": cov.get("regular_pickup"),
+    }
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Tool: get_backship_enrollment_status
+# ---------------------------------------------------------------------------
+
+# Where engineering must wire this tool to real data. Surfaced in the tool
+# response so the gap is visible rather than buried in a ticket.
+_ENROLLMENT_REAL_SOURCES = [
+    "GET /backship/v1/sellers/{seller_id}/config  (shipping-service)",
+    "GET /bm/merchant/{seller_public_id}/shipping-configuration/  (Badoom)",
+    "GET merchants/shipping-methods/metadata  (Delivery Promise Backbone)",
+]
+
+
+def get_backship_enrollment_status(seller_id: str, **_: Any) -> dict[str, Any]:
+    sellers = data.mock_sellers()
+    record = sellers.get(seller_id)
+
+    if record is None:
+        return {
+            "seller_id": seller_id,
+            "status": "unknown",
+            "data_source": "not_connected",
+            "message": (
+                "I cannot see your BackShip subscription status. This tool is not "
+                "yet connected to live BackShip data."
+            ),
+            "how_to_check_yourself": [
+                "Open your Back Office and go to Options > Shipping. If BackShip "
+                "appears as a carrier for a country, it is active for that country.",
+                f"Or open a Seller Support Center request: {_link('submit_request')}",
+            ],
+            "integration_todo": {
+                "owner": "Shipping Core squad",
+                "candidate_endpoints": _ENROLLMENT_REAL_SOURCES,
+            },
+        }
+
+    both, _dest_only, _unsupported = _forward_groups()
+    origin = str(record.get("origin_country", "")).upper()
+    configured = [str(c).upper() for c in (record.get("configured_destinations") or [])]
+    enrolled = bool(record.get("enrolled"))
+
+    result: dict[str, Any] = {
+        "seller_id": seller_id,
+        "data_source": "mock",
+        "data_source_warning": (
+            "This is demo data from the MCP server's local persona file, not "
+            "production BackShip data."
+        ),
+        "display_name": record.get("display_name"),
+        "origin_country": origin,
+        "status": "enrolled" if enrolled else "not_enrolled",
+        "enrolled": enrolled,
+        "configured_destinations": configured,
+        "regular_pickup_enabled": bool(record.get("regular_pickup")),
+        "premium_protection_enabled": bool(record.get("premium_protection")),
+        "monthly_parcels": record.get("monthly_parcels"),
+    }
+
+    if not enrolled:
+        result["message"] = "You are not subscribed to BackShip."
+        result["next_step"] = "Ask me how to get started with BackShip."
+        return result
+
+    # The most common real-world failure: subscribed, but only one country
+    # configured, so cross-border orders silently never use BackShip.
+    missing = sorted(both - set(configured))
+    result["unconfigured_supported_destinations"] = missing
+    if len(configured) <= 1 and missing:
+        result["setup_gap"] = {
+            "id": "partial_destination_setup",
+            "message": (
+                "You are subscribed to BackShip but have only configured "
+                f"{len(configured)} destination country. BackShip will not be used "
+                "for orders to any other country until you add it there."
+            ),
+            "fix": "Add BackShip per destination country in Options > Shipping.",
+            "link": _link("setup_shipping_methods"),
+        }
+        result["message"] = "You are subscribed to BackShip, but your setup is incomplete."
+    else:
+        result["message"] = "You are subscribed to BackShip."
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Tool: get_backship_onboarding_steps
+# ---------------------------------------------------------------------------
+
+
+def get_backship_onboarding_steps(journey: str = "activate", **_: Any) -> dict[str, Any]:
+    ob = data.onboarding()
+    journeys = ob.get("journeys", {}) or {}
+    key = (journey or "activate").strip().lower()
+
+    if key not in journeys:
+        return {
+            "found": False,
+            "message": f"I do not have a guided flow called '{journey}'.",
+            "available_journeys": [
+                {"id": jid, "title": (spec or {}).get("title")}
+                for jid, spec in journeys.items()
+            ],
+        }
+
+    spec = journeys[key] or {}
+    steps = []
+    for step in spec.get("steps") or []:
+        item: dict[str, Any] = {
+            "step": step.get("n"),
+            "action": step.get("action"),
+        }
+        if step.get("why"):
+            item["why_it_matters"] = step["why"]
+        if step.get("optional"):
+            item["optional"] = True
+        url = _link(step.get("link_key"))
+        if url:
+            item["link"] = url
+        steps.append(item)
+
+    result: dict[str, Any] = {
+        "found": True,
+        "journey": key,
+        "title": spec.get("title"),
+        "summary": spec.get("summary"),
+        "prerequisites": spec.get("prerequisites") or [],
+        "steps": steps,
+        "content_version": (ob.get("meta", {}) or {}).get("version"),
+    }
+    if spec.get("after"):
+        result["once_you_are_set_up"] = spec["after"]
+    after_link = _link(spec.get("after_link_key"))
+    if after_link:
+        result["once_you_are_set_up_link"] = after_link
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Tool: start_backship_activation
+# ---------------------------------------------------------------------------
+
+
+def start_backship_activation(
+    destination_countries: list[str] | None = None,
+    flows: list[str] | None = None,
+    **_: Any,
+) -> dict[str, Any]:
+    ob = data.onboarding()
+    request_cfg = ob.get("activation_request", {}) or {}
+
+    both, dest_only, _unsupported = _forward_groups()
+    supported_requested: list[str] = []
+    rejected: list[dict[str, str]] = []
+    for raw in destination_countries or []:
+        code = countries.resolve(raw)
+        if code is None:
+            rejected.append({"input": str(raw), "reason": "unrecognised country"})
+        elif code in both or code in dest_only:
+            supported_requested.append(code)
+        else:
+            rejected.append(
+                {
+                    "input": str(raw),
+                    "reason": f"BackShip does not deliver to {countries.display_name(code)}",
+                }
+            )
+
+    known_flows = {"forward", "returns", "trade_in", "collection_points"}
+    requested_flows = [
+        f.strip().lower().replace("-", "_").replace(" ", "_") for f in (flows or [])
+    ]
+    unknown_flows = [f for f in requested_flows if f not in known_flows]
+
+    result: dict[str, Any] = {
+        # Deliberately explicit: this tool does NOT create anything. It hands
+        # the seller a precise click path. Nothing is auto-submitted.
+        "action": "instructions_only",
+        "creates_request_automatically": False,
+        "message": (
+            "BackShip activation is not self-serve. Here is the exact path to "
+            "request it, which takes about a minute."
+        ),
+        "channel": request_cfg.get("channel"),
+        "url": request_cfg.get("url"),
+        "form_path": [
+            {"question": item.get("question"), "select": item.get("answer")}
+            for item in (request_cfg.get("form_path") or [])
+        ],
+        "include_in_your_request": [
+            "The destination countries you want BackShip enabled for.",
+            "Which flows you need: outbound shipping, customer returns, trade-in.",
+            "Whether you want Premium Protection (optional insurance).",
+            "Your average monthly parcel volume, which affects your margin conditions.",
+        ],
+        "contact_fallback": request_cfg.get("contact_fallback"),
+        "prerequisite": (
+            "Make sure a valid return address is saved in your Back Office first, "
+            "otherwise setup will fail later."
+        ),
+        "prerequisite_link": _link("return_address"),
+        "after_activation": (
+            "Once the team activates you, add BackShip per destination country in "
+            "Options > Shipping. It is not enabled globally."
+        ),
+        "after_activation_link": _link("setup_shipping_methods"),
+    }
+
+    if supported_requested:
+        result["requested_destinations"] = sorted(set(supported_requested))
+    if rejected:
+        result["unavailable_destinations"] = rejected
+    if requested_flows:
+        result["requested_flows"] = [f for f in requested_flows if f in known_flows]
+    if unknown_flows:
+        result["unknown_flows"] = unknown_flows
+
+    # Flag low-confidence content instead of presenting it as certain.
+    unconfirmed = [
+        item.get("question")
+        for item in (request_cfg.get("form_path") or [])
+        if item.get("confidence") == "low"
+    ]
+    if unconfirmed:
+        result["caveat"] = (
+            "The wording of the last dropdown option may differ slightly in the "
+            "form. Pick the closest match for subscribing to BackShip."
+        )
+    return result
+
+
+# ---------------------------------------------------------------------------
+# MCP tool registry
+# ---------------------------------------------------------------------------
+#
+# One registry, consumed by both transports (HTTP in server_http.py, stdio in
+# server_stdio.py). Descriptions are written for the LLM: they state what the
+# tool returns and when to reach for it, because that text is the only thing
+# the model sees when deciding to call it.
+
+ToolHandler = Callable[..., dict[str, Any]]
+
+TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "get_backship_pricing",
+        "description": (
+            "Return an indicative BackShip shipping price estimate for one parcel, "
+            "broken down into base rate, fuel surcharge and optional Premium "
+            "Protection insurance, plus the likely billed range and an explanation "
+            "of how BackShip pricing actually works. Use this whenever a seller asks "
+            "how much BackShip costs, what they would pay to ship somewhere, or why "
+            "their BackShip bill varies. The estimates are indicative, not quotes: "
+            "always relay the disclaimer field to the seller."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "destination_country": {
+                    "type": "string",
+                    "description": "Destination country name or ISO code, e.g. 'Germany' or 'DE'.",
+                },
+                "product_type": {
+                    "type": "string",
+                    "description": (
+                        "What is being shipped, e.g. 'smartphone', 'laptop', "
+                        "'iPhone 13'. Free text is matched to a priced class."
+                    ),
+                },
+                "origin_country": {
+                    "type": "string",
+                    "description": (
+                        "The seller's own country, name or ISO code. Defaults to FR. "
+                        "Pass the seller's real country whenever you know it."
+                    ),
+                },
+                "declared_value_eur": {
+                    "type": "number",
+                    "description": (
+                        "Product value in EUR. Required only to price Premium "
+                        "Protection, which is a percentage of declared value."
+                    ),
+                },
+                "include_premium_protection": {
+                    "type": "boolean",
+                    "description": "Set true to include optional insurance in the total.",
+                },
+            },
+            "required": ["destination_country", "product_type"],
+        },
+        "handler": get_backship_pricing,
+    },
+    {
+        "name": "check_backship_eligibility",
+        "description": (
+            "Determine whether BackShip is available to a seller, given their country, "
+            "an optional destination, their fulfilment model and product category. "
+            "Returns either confirmation plus supported destinations and flows, or an "
+            "explicit list of blockers explaining why BackShip cannot work for them. "
+            "Use this before suggesting BackShip to anyone, so the conversation never "
+            "pushes a seller into an onboarding flow that cannot succeed."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "origin_country": {
+                    "type": "string",
+                    "description": "The seller's country, name or ISO code.",
+                },
+                "destination_country": {
+                    "type": "string",
+                    "description": "Optional destination the seller wants to ship to.",
+                },
+                "fulfilment_model": {
+                    "type": "string",
+                    "enum": ["own_warehouse", "third_party_logistics", "global_seller"],
+                    "description": (
+                        "How the seller fulfils orders. Third-party logistics and "
+                        "Global Seller setups are structurally excluded today."
+                    ),
+                },
+                "product_category": {
+                    "type": "string",
+                    "description": (
+                        "Main product category, e.g. 'smartphone', 'laptop', "
+                        "'accessories'. Accessories-only sellers are excluded."
+                    ),
+                },
+                "uses_logistics_integrator": {
+                    "type": "boolean",
+                    "description": (
+                        "True if the seller ships through an integrator such as "
+                        "Shippingbo, which cannot generate BackShip labels yet."
+                    ),
+                },
+            },
+            "required": ["origin_country"],
+        },
+        "handler": check_backship_eligibility,
+    },
+    {
+        "name": "get_backship_enrollment_status",
+        "description": (
+            "Return whether a specific seller is subscribed to BackShip, which "
+            "destination countries they have configured, and whether their setup is "
+            "incomplete. Use this when a seller asks about their own BackShip status, "
+            "or says BackShip is not appearing or not working for them, since the most "
+            "common cause is having configured only one destination country. If the "
+            "status comes back unknown, tell the seller how to check it themselves "
+            "rather than guessing."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "seller_id": {
+                    "type": "string",
+                    "description": (
+                        "The requesting seller's identifier. Always supplied by the "
+                        "backend, never chosen by the model."
+                    ),
+                }
+            },
+            "required": ["seller_id"],
+        },
+        "handler": get_backship_enrollment_status,
+    },
+    {
+        "name": "get_backship_onboarding_steps",
+        "description": (
+            "Return the ordered, prerequisite-aware steps for a BackShip journey: "
+            "'activate' to subscribe and configure it, 'regular_pickup' for daily "
+            "collection, 'returns' for customer return labels, 'collection_points' for "
+            "pickup-point delivery, or 'understand_invoice' for billing questions. Each "
+            "step includes why it matters and a help link. Use this to walk a seller "
+            "through a setup task instead of describing it from memory."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "journey": {
+                    "type": "string",
+                    "enum": [
+                        "activate",
+                        "regular_pickup",
+                        "returns",
+                        "collection_points",
+                        "understand_invoice",
+                    ],
+                    "description": "Which journey to return. Defaults to 'activate'.",
+                }
+            },
+            "required": [],
+        },
+        "handler": get_backship_onboarding_steps,
+    },
+    {
+        "name": "start_backship_activation",
+        "description": (
+            "Return the exact Seller Support Center click path a seller must follow to "
+            "request BackShip activation, plus what to include in the request and the "
+            "prerequisite to handle first. This tool only produces instructions, it "
+            "does not submit anything on the seller's behalf. Use it once a seller has "
+            "been confirmed eligible and says they want to proceed."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "destination_countries": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Countries the seller wants BackShip enabled for.",
+                },
+                "flows": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "enum": ["forward", "returns", "trade_in", "collection_points"],
+                    },
+                    "description": "Which BackShip flows the seller wants.",
+                },
+            },
+            "required": [],
+        },
+        "handler": start_backship_activation,
+    },
+]
+
+TOOLS_BY_NAME: dict[str, dict[str, Any]] = {t["name"]: t for t in TOOLS}
+
+
+def public_tool_definitions() -> list[dict[str, Any]]:
+    """Tool definitions without the handler, as sent over the wire."""
+    return [
+        {
+            "name": t["name"],
+            "description": t["description"],
+            "inputSchema": t["inputSchema"],
+        }
+        for t in TOOLS
+    ]
+
+
+def call(name: str, arguments: dict[str, Any] | None) -> dict[str, Any]:
+    """Dispatch a tool call. Raises KeyError for an unknown tool."""
+    spec = TOOLS_BY_NAME[name]
+    handler: ToolHandler = spec["handler"]
+    return handler(**(arguments or {}))

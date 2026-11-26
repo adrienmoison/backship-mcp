@@ -1,0 +1,174 @@
+"""BackShip MCP server over Streamable HTTP (JSON-RPC).
+
+Why this is hand-rolled rather than using the official MCP SDK's HTTP
+transport: the consumer, ``OmniMCPClient`` in seller-chat-agent, sends
+``initialize`` and then goes straight to ``tools/list`` without sending the
+``notifications/initialized`` notification. The official SDK server rejects
+requests received before that notification, so pairing them would fail. This
+module implements the same lenient JSON-RPC subset as the existing
+``scripts/omni_mock_server.py`` in seller-chat-agent, which is known to work
+with that client.
+
+Run it:
+
+    uvicorn backship_mcp.server_http:app --port 8002
+
+Then point the chat agent at http://127.0.0.1:8002/mcp
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+from typing import Any
+
+from fastapi import FastAPI, Request, Response
+
+from backship_mcp import data, tools
+
+PROTOCOL_VERSION = "2024-11-05"
+SERVER_NAME = "backship-mcp"
+SERVER_VERSION = "0.1.0"
+
+logger = logging.getLogger(__name__)
+
+app = FastAPI(title="BackShip MCP Server", version=SERVER_VERSION)
+
+# Optional shared-secret. If BACKSHIP_MCP_AUTH_TOKEN is set, callers must send
+# `Authorization: Bearer <token>`. Unset means open, which is fine locally.
+_AUTH_TOKEN = os.environ.get("BACKSHIP_MCP_AUTH_TOKEN")
+
+
+def _jsonrpc(request_id: Any, result: dict[str, Any]) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": request_id, "result": result}
+
+
+def _jsonrpc_error(request_id: Any, code: int, message: str) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
+
+
+def _text_result(payload: Any, is_error: bool = False) -> dict[str, Any]:
+    """Wrap a tool result in MCP content parts.
+
+    The client JSON-decodes the text part back into native objects, so results
+    are serialised as JSON rather than prose.
+    """
+    return {
+        "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, default=str)}],
+        "isError": is_error,
+    }
+
+
+@app.get("/health")
+async def health() -> dict[str, Any]:
+    return {
+        "status": "ok",
+        "server": SERVER_NAME,
+        "version": SERVER_VERSION,
+        "tools": [t["name"] for t in tools.TOOLS],
+        "rate_card_version": (data.rate_card().get("meta", {}) or {}).get("version"),
+    }
+
+
+@app.post("/reload")
+async def reload_data() -> dict[str, Any]:
+    """Re-read the YAML data files without restarting the process.
+
+    Convenience for product work: edit a rate card, POST here, test again.
+    """
+    data.reload()
+    return {"status": "reloaded", "rate_card_version": (data.rate_card().get("meta", {}) or {}).get("version")}
+
+
+@app.post("/mcp")
+async def mcp(request: Request) -> Response:
+    headers = {"Content-Type": "application/json"}
+
+    if _AUTH_TOKEN:
+        provided = request.headers.get("authorization", "")
+        if provided != f"Bearer {_AUTH_TOKEN}":
+            return Response(
+                content=json.dumps(_jsonrpc_error(None, -32001, "Unauthorized")),
+                status_code=401,
+                media_type="application/json",
+            )
+
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, ValueError):
+        return Response(
+            content=json.dumps(_jsonrpc_error(None, -32700, "Parse error")),
+            status_code=400,
+            media_type="application/json",
+        )
+
+    if not isinstance(body, dict):
+        return Response(
+            content=json.dumps(_jsonrpc_error(None, -32600, "Invalid Request")),
+            status_code=400,
+            media_type="application/json",
+        )
+
+    method = body.get("method")
+    request_id = body.get("id", 0)
+    # Echo the caller's session id so a lenient client can keep its own, and
+    # mint one on the initialize call otherwise.
+    session_id = request.headers.get("mcp-session-id") or f"{SERVER_NAME}-{request_id}"
+    headers["mcp-session-id"] = session_id
+
+    if method == "initialize":
+        payload = _jsonrpc(
+            request_id,
+            {
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+            },
+        )
+
+    elif method in {"notifications/initialized", "initialized"}:
+        # Notifications carry no id and expect no body.
+        return Response(content="", status_code=202, headers=headers)
+
+    elif method == "tools/list":
+        payload = _jsonrpc(request_id, {"tools": tools.public_tool_definitions()})
+
+    elif method == "tools/call":
+        params = body.get("params") or {}
+        name = params.get("name", "")
+        arguments = params.get("arguments") or {}
+        if name not in tools.TOOLS_BY_NAME:
+            payload = _jsonrpc(request_id, _text_result(f"Unknown tool: {name}", is_error=True))
+        else:
+            try:
+                payload = _jsonrpc(request_id, _text_result(tools.call(name, arguments)))
+            except TypeError as exc:
+                # Bad or missing arguments from the model. Reported as a tool
+                # error so the model can correct itself and retry.
+                payload = _jsonrpc(
+                    request_id,
+                    _text_result(f"Invalid arguments for '{name}': {exc}", is_error=True),
+                )
+            except Exception:
+                logger.exception("BackShip MCP tool '%s' failed", name)
+                payload = _jsonrpc(
+                    request_id,
+                    _text_result(
+                        f"The '{name}' tool failed unexpectedly. Please try again or "
+                        "ask the seller to contact Seller Support.",
+                        is_error=True,
+                    ),
+                )
+
+    elif method == "ping":
+        payload = _jsonrpc(request_id, {})
+
+    else:
+        payload = _jsonrpc_error(request_id, -32601, f"Method not found: {method}")
+
+    return Response(
+        content=json.dumps(payload, ensure_ascii=False),
+        media_type="application/json",
+        headers=headers,
+    )

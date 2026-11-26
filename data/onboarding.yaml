@@ -1,0 +1,262 @@
+# ============================================================================
+# BackShip onboarding journeys  --  PRODUCT-OWNED FILE
+# ============================================================================
+# The step-by-step flows the chatbot walks a seller through.
+#
+# This is the file to edit when the Back Office UI or the SSC request form
+# changes. Each step is plain text written to be read aloud by a chatbot:
+# short, imperative, one action per step.
+# ============================================================================
+
+meta:
+  version: "2026-11"
+  confidence: medium
+  source: >-
+    Confluence "BackShip: Overview & Current State" (v49, 2026-10-12) section 2.0,
+    Confluence "Shipping Hero help" (2026-11-05), and SSC articles
+    "How to set up BackShip shipping methods", "BackShip - How to set a regular pick up",
+    "Discover BackShip".
+  # Known gaps, stated plainly so the bot never bluffs:
+  known_gaps:
+    - >-
+      There is no self-serve "activate BackShip" button in the Back Office.
+      Activation is ops-assisted and starts with a Seller Support Center request.
+    - >-
+      The exact "What do you want to do?" option label in the SSC form for a
+      new BackShip subscription is not documented. Confirm with Shipping Core
+      and update activation_request.form_path below.
+    - >-
+      End-to-end activation lead time is documented nowhere. Do not quote one.
+    - >-
+      Re-activation after an edge-case disablement is internal-only, via the
+      shipping-service admin Swagger. A seller cannot do it themselves.
+
+# ---------------------------------------------------------------------------
+# Material 2026 change: BackShip is now switched on by default for newly
+# onboarded sellers, so the first question is no longer "how do I subscribe?"
+# but "is it already on, and have I configured it?". The bot should check
+# enrollment status before walking anyone through activation.
+# ---------------------------------------------------------------------------
+enabled_by_default:
+  active: true
+  since: "2026 (exact date not documented)"
+  source: Confluence "Shipping Hero help", updated 2026-11-05
+  confidence: medium
+  applies_to: Newly onboarded sellers
+  note: >-
+    If you joined Back Market recently, BackShip may already be active on your
+    account. Being active is not the same as being usable: you still have to add
+    BackShip as a shipping method for each destination country in your Back
+    Office before it will be used for those orders.
+  # Why this matters for adoption: a seller can be "enrolled" and still never
+  # ship a BackShip parcel, which reads to them as "BackShip doesn't work".
+  implication_for_bot: >-
+    Call get_backship_enrollment_status before suggesting the activation
+    journey. If already enrolled, route to the configuration steps instead.
+  if_disabled: >-
+    BackShip can become disabled through edge cases. Re-enabling is done by
+    Back Market internally, so open a Seller Support Center request. Note that
+    changes take up to 24 hours to appear in your Back Office because of
+    caching.
+  cache_delay_hours: 24
+
+links:
+  discover: https://backmarket.my.site.com/ssc/s/article/Discover-BackShip-Back-Market-s-shipping-service
+  discover_fr: https://backmarket.my.site.com/ssc/s/article/ka0Sb0000007RQ6IAM
+  setup_shipping_methods: https://backmarket.my.site.com/ssc/s/article/How-to-set-up-BackShip-shipping-methods
+  setup_shipping_methods_fr: https://backmarket.my.site.com/ssc/s/article/ka0Sb0000007POIIA2
+  shipping_requirements: https://backmarket.my.site.com/ssc/s/article/BackShip-Shipping-requirements
+  return_address: https://backmarket.my.site.com/ssc/s/article/Receiving-product-returns-to-different-addresses
+  regular_pickup: https://backmarket.my.site.com/ssc/s/article/BackShip-How-to-set-a-regular-pick-up
+  collection_points_fr: https://backmarket.my.site.com/ssc/s/article/How-to-deliver-packages-to-BackShip-collection-points-in-France
+  invoices: https://backmarket.my.site.com/ssc/s/article/How-to-understand-your-BackShip-invoices
+  support_guidelines: https://backmarket.my.site.com/ssc/s/article/Backship-support-guidelines
+  topic_hub: https://backmarket.my.site.com/ssc/s/topic/0TO3X000000xTEtWAM/backship
+  submit_request: https://backmarket.my.site.com/ssc/s/submit-new-request
+  api_labels: https://doc.backmarket.fr/#get-my-delivery-shipping-labels
+
+# ---------------------------------------------------------------------------
+# How a seller opens the activation request. The bot can read this out as an
+# exact click path, which removes a real friction point.
+# ---------------------------------------------------------------------------
+activation_request:
+  channel: Seller Support Center request
+  url: https://backmarket.my.site.com/ssc/s/submit-new-request
+  form_path:
+    - question: Is the question order related?
+      answer: "No"
+    - question: What does your question concern?
+      answer: Back Market services
+    - question: Which service?
+      answer: BackShip
+    - question: What do you want to do?
+      answer: Subscribe to BackShip
+      confidence: low
+      note: Exact option label to be confirmed with Shipping Core.
+  contact_fallback: transport@backmarket.com
+
+# ---------------------------------------------------------------------------
+# JOURNEYS
+# Each journey is a named flow the bot can request by id.
+# ---------------------------------------------------------------------------
+journeys:
+
+  activate:
+    id: activate
+    title: Get started with BackShip
+    summary: >-
+      How to make sure BackShip is active on your account and available as a
+      shipping method in your Back Office.
+    prerequisites:
+      - >-
+        You must be an active seller in good standing, based in a country
+        where BackShip supports outbound shipping.
+      - >-
+        You must have a valid return address saved in your Back Office.
+        BackShip setup will not work without it.
+    steps:
+      - n: 1
+        action: >-
+          Check whether BackShip is already active on your account. Since 2026
+          it is switched on by default for newly onboarded sellers.
+        why: >-
+          If it is already active you can skip straight to configuring your
+          destination countries, which is the step that actually makes it work.
+      - n: 2
+        action: Add your return address in your Back Office if you have not already.
+        why: BackShip cannot create return labels without it, and shipping setup will fail.
+        link_key: return_address
+      - n: 3
+        action: >-
+          If BackShip is not active, open a Seller Support Center request to
+          enable it, following the exact path the assistant can give you.
+        why: There is no self-serve activation button; the BackShip team enables your account.
+        link_key: submit_request
+      - n: 4
+        action: Tell the team which destination countries and which flows you want enabled.
+        why: >-
+          BackShip is enabled per route and per flow (outbound, returns,
+          trade-in), not globally.
+      - n: 5
+        action: >-
+          Go to Options > Shipping in your Back Office and scroll to the
+          destination country you want.
+        why: This is where BackShip appears as a selectable carrier.
+        link_key: setup_shipping_methods
+      - n: 6
+        action: >-
+          Fill in the shipping details, check you meet the delivery
+          requirements, then click "Add this shipping method".
+        why: This publishes the BackShip option for that country.
+        link_key: shipping_requirements
+      - n: 7
+        action: >-
+          Repeat for every destination country you want to serve, and per
+          product category if you want finer control.
+        why: >-
+          Setup is per country. This is the step sellers most often leave
+          half-finished, which is why BackShip then looks like it is not working
+          even though the account is active.
+      - n: 8
+        action: Optionally request a daily regular pickup at your address.
+        why: Removes the need to drop parcels off yourself.
+        optional: true
+        link_key: regular_pickup
+    after:
+      - You can generate labels in one click from your Back Office.
+      - >-
+        You can also generate labels automatically via the API once an order
+        is confirmed.
+      - >-
+        Account changes made by Back Market can take up to 24 hours to appear
+        in your Back Office.
+    after_link_key: api_labels
+
+  regular_pickup:
+    id: regular_pickup
+    title: Set up a regular BackShip pickup
+    summary: Have a carrier collect your parcels daily at a time and place you choose.
+    prerequisites:
+      - You must already be subscribed to BackShip.
+      - Carrier-specific minimum volume requirements apply.
+    steps:
+      - n: 1
+        action: Open a Seller Support Center request.
+        link_key: submit_request
+      - n: 2
+        action: Answer "No" to "Is the question order related?"
+      - n: 3
+        action: Choose "Back Market services", then "BackShip".
+      - n: 4
+        action: Choose "Set up a regular pickup", fill in the form and submit.
+      - n: 5
+        action: Wait for the team to confirm. This usually takes about 7 business days.
+        why: Setting up a recurring carrier collection takes time on the carrier side.
+    after:
+      - >-
+        With UPS, confirming an order automatically schedules a pickup for the
+        next business day.
+
+  returns:
+    id: returns
+    title: Use BackShip for customer returns
+    summary: Generate a prepaid return label from the after-sales conversation.
+    prerequisites:
+      - You must already be subscribed to BackShip.
+      - A valid return address must be configured.
+    steps:
+      - n: 1
+        action: Open the after-sales conversation for the order.
+      - n: 2
+        action: Click "Generate a return label".
+      - n: 3
+        action: >-
+          Nothing else. The label is sent to your customer automatically with
+          packaging and drop-off instructions, and the tracking URL appears in
+          your Back Office for both of you.
+    after:
+      - >-
+        Since 1 April 2023 there is no additional fee for customer returns,
+        except for accessories and large or heavy items.
+
+  collection_points:
+    id: collection_points
+    title: Ship to a collection point
+    summary: Let customers collect parcels from a pickup point instead of home delivery.
+    prerequisites:
+      - You must already be subscribed to BackShip.
+      - Currently available in France (Chronopost) and the UK (DPD).
+    steps:
+      - n: 1
+        action: >-
+          Add the collection point option in Options > Shipping, exactly like
+          any other delivery method. No extra information is needed.
+        link_key: collection_points_fr
+    after:
+      - Parcels are insured ad valorem, up to the value of the item.
+      - >-
+        If a parcel is never collected, the order is refunded to the customer
+        provided an after-sales request is opened in time.
+
+  understand_invoice:
+    id: understand_invoice
+    title: Understand your BackShip invoice
+    summary: Why your BackShip charges vary month to month, and what to do about it.
+    steps:
+      - n: 1
+        action: Read the BackShip invoicing guide in the Seller Support Center.
+        link_key: invoices
+      - n: 2
+        action: >-
+          Check the shipment-level detail. Charges reflect the real carrier
+          cost, fuel surcharges and your margin conditions, so the same
+          product can cost a different amount in a different month.
+      - n: 3
+        action: >-
+          If a charge still looks wrong, open a Seller Support Center request
+          with the parcel tracking number and the invoice line.
+        link_key: submit_request
+    after:
+      - >-
+        BackShip is billed monthly in arrears, typically 22 to 30 days after
+        Back Market receives the carrier invoice.
