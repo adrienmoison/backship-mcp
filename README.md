@@ -84,16 +84,38 @@ Check it's alive:
 curl -s localhost:8002/health | python3 -m json.tool
 ```
 
-Then in `seller-chat-agent`, point the existing MCP client at it:
+> ### Required configuration — seller isolation
+>
+> `get_backship_enrollment_status` takes `seller_id` as a **tool argument**, which
+> means the model chooses it unless the host overrides it. Left unguarded, the
+> model can be talked into reading another seller's enrollment record.
+>
+> This server cannot defend itself — it has no idea who is authenticated. The
+> host must force the value. In `seller-chat-agent` that means:
+>
+> ```jsonc
+> {
+>   "name": "backship",
+>   "url": "http://127.0.0.1:8002/mcp",
+>   "seller_scoped": true,
+>   "inject_seller_id": true,
+>   "seller_id_tools": ["get_backship_enrollment_status"]
+> }
+> ```
+>
+> `seller_id_tools` is required, not optional: the pricing, eligibility and
+> onboarding tools take no `seller_id` and will reject the extra argument.
+>
+> Harmless today because the tool reads `data/mock_sellers.yaml`. It becomes a
+> real cross-seller read the moment it is wired to
+> `GET /backship/v1/sellers/{id}/config`.
+
+Then in `seller-chat-agent`:
 
 ```bash
-OMNI_MCP_ENABLED=true
-OMNI_MCP_URL=http://127.0.0.1:8002/mcp
+MCP_SERVERS='[{"name":"backship","url":"http://127.0.0.1:8002/mcp","seller_scoped":true,
+               "inject_seller_id":true,"seller_id_tools":["get_backship_enrollment_status"]}]'
 ```
-
-> Note: the chat agent's `OmniMCPClient` currently holds a *single* MCP server, so today
-> this replaces Omni rather than sitting alongside it. Supporting both at once needs a
-> small change in `clients/llm.py` and `clients/google_genai.py` to accept a list.
 
 Edited a YAML file? Pick it up without restarting:
 
