@@ -1,0 +1,197 @@
+# ============================================================================
+# BackShip billing  --  PRODUCT-OWNED FILE
+# ============================================================================
+# Answers "why is my BackShip charge different from what I expected?", which is
+# a top-3 adoption blocker and a large share of BackShip support volume.
+#
+# Source: SSC article "How to understand your BackShip invoices"
+#   https://backmarket.my.site.com/ssc/s/article/ka03X0000003ZveQAE
+#   Created 2023. Total views: 41.
+#
+# That view count is the point. The answer already exists and sellers never
+# find it. This file makes the chatbot able to deliver it in the conversation
+# where the question is actually asked.
+#
+# HONESTY NOTE: the article announced a move to exact-amount billing, piloted
+# with DHL Express. Internal 2026 figures still show significant variance, so
+# that change has either not fully landed or has not removed the variance.
+# Both are represented below rather than picking one.
+# ============================================================================
+
+meta:
+  version: "2026-11"
+  confidence: high
+  source_article: https://backmarket.my.site.com/ssc/s/article/ka03X0000003ZveQAE
+  source_year: 2023
+  unverified:
+    - >-
+      Whether the move to exact-amount billing has completed, and for which
+      carriers. The source article describes it as a DHL Express pilot.
+      Confirm with Nicolas Dufour / Shipping Core before telling a seller
+      their billing model has changed.
+
+# ---------------------------------------------------------------------------
+# When invoices arrive.
+# ---------------------------------------------------------------------------
+schedule:
+  invoice_days_of_month: [6, 16, 26]
+  period: Roughly 10-day periods
+  where: Your Back Office, in the Finance section
+  note: >-
+    Your general invoice covers several things, not just BackShip. BackShip
+    appears in two specific sections of it.
+
+# ---------------------------------------------------------------------------
+# Where BackShip appears on the invoice. Precise headings matter: a seller
+# staring at a PDF needs the exact string to look for.
+# ---------------------------------------------------------------------------
+invoice_sections:
+  - number: 6
+    label: Your BackShip shipping charges for the period
+    heading_on_invoice: "DETAILS DES BACKSHIP SCANNES AVANT LE DD/MM/YYYY"
+    contains: The shipping fee charged for each BackShip parcel in that period.
+  - number: 7
+    label: Adjustments to earlier BackShip invoices
+    heading_on_invoice: >-
+      DETAILS DES AVOIRS SUR COMMISSIONS BACK MARKET, or
+      DETAILS DES REGULARISATIONS DE FRAIS DE SERVICE BACKSHIP
+    contains: >-
+      Credits and debits correcting what you were charged on a previous
+      invoice, once the real carrier cost was known.
+
+# ---------------------------------------------------------------------------
+# THE core explanation. Nearly every "my invoice looks wrong" question is
+# actually this mechanism working as designed.
+# ---------------------------------------------------------------------------
+how_it_works:
+  summary: >-
+    You are charged an estimate when you ship, then corrected later once Back
+    Market knows what the carrier actually charged. So a single parcel can
+    appear twice: the original fee on one invoice, and a credit or debit on a
+    later one.
+  steps:
+    - n: 1
+      text: >-
+        When you ship a parcel with BackShip, you are billed an estimated
+        transport fee, calculated from Back Market's own data.
+    - n: 2
+      text: >-
+        Later, the carrier invoices Back Market for what the shipment really
+        cost.
+    - n: 3
+      text: >-
+        The difference is credited or debited on a later invoice, in section 7,
+        against the same order number.
+  adjustment_lag: >-
+    Usually 2 to 3 invoices later, so roughly 20 to 30 days after the original
+    charge. The charge and its correction will not be on the same invoice.
+  adjustments_per_order:
+    typical: At most one adjustment per order.
+    exception: >-
+      A second adjustment can happen if you claimed the price of a parcel after
+      it was already adjusted and the carrier's own bill needs correcting.
+
+# ---------------------------------------------------------------------------
+# Why the number moves. This is what sellers actually want to know.
+# ---------------------------------------------------------------------------
+why_amounts_vary:
+  - id: carrier_measurement
+    reason: Parcels are billed on the carrier's own measurement, not yours.
+    detail: >-
+      Most carriers charge on the greater of actual weight and volumetric
+      weight (size). A light but bulky parcel is billed on its size.
+  - id: large_items
+    reason: Larger items vary more.
+    detail: >-
+      Bigger parcels show the widest gaps between estimated and measured
+      weight, so they are adjusted more often.
+  - id: real_carrier_cost
+    reason: The first charge is an estimate, not the final price.
+    detail: The correction appears in section 7 of a later invoice.
+  - id: surcharges
+    reason: Fuel and carrier surcharges change month to month.
+
+how_to_reduce_adjustments:
+  - >-
+    Measure and declare parcels as the carrier will: use the greater of actual
+    and volumetric weight.
+  - Avoid oversized packaging for small items, since size can drive the price.
+  - >-
+    Be consistent on your highest-volume products, so the estimate learns the
+    right figure.
+
+# ---------------------------------------------------------------------------
+# Reconciling a specific charge. Concrete, step-by-step, including the
+# keyboard shortcut from the article -- small, but it is the actual advice.
+# ---------------------------------------------------------------------------
+how_to_reconcile:
+  - n: 1
+    action: Find the order number for the parcel you are checking.
+  - n: 2
+    action: >-
+      Open the invoice and search for that order number. Use Ctrl+F (Cmd+F on
+      a Mac).
+    why: >-
+      The order amount, the shipping cost in section 6 and any adjustment in
+      section 7 all carry the order number.
+  - n: 3
+    action: >-
+      Check the two or three invoices after the one with the original charge,
+      since the adjustment arrives later.
+  - n: 4
+    action: >-
+      Add the section 6 charge and the section 7 adjustment together to get
+      what you actually paid for that parcel.
+
+# ---------------------------------------------------------------------------
+# Tracking compensation for an incident, which sellers routinely confuse with
+# ordinary billing.
+# ---------------------------------------------------------------------------
+tracking_refunds:
+  path: Back Office, then Finance, then Merchant Compensation
+  search_by: Order number
+  note: >-
+    Compensation for a lost or damaged parcel appears here, not as an
+    adjustment in section 7. Those are different things.
+
+# ---------------------------------------------------------------------------
+# Announced change. Flagged as unconfirmed so the bot does not promise it.
+# ---------------------------------------------------------------------------
+announced_change:
+  confidence: low
+  summary: >-
+    Back Market announced a move away from estimate-then-adjust: you would be
+    charged the exact amount once the real shipping price is known, billed
+    monthly after shipping is confirmed.
+  pilot: Piloted with DHL Express, with other carriers to follow.
+  status: >-
+    Not confirmed as complete. Internal figures through 2026 still show
+    meaningful gaps between predicted and actual charges, so estimate-then-
+    adjust should be assumed to still apply unless the seller's own invoice
+    shows otherwise.
+  bot_guidance: >-
+    Do not tell a seller their billing model has changed. Describe how their
+    invoice works today and mention the change only as planned.
+
+# ---------------------------------------------------------------------------
+# Internal performance data. NOT for sellers: it is useful for the team to
+# know how bad the variance is, but quoting it to a seller invites a
+# complaint rather than resolving one.
+# ---------------------------------------------------------------------------
+internal_only_do_not_surface:
+  billing_latency:
+    "2023-2024": 16-18 days median
+    "2025": 22-24 days
+    "H1 2026": about 30 days
+  predictability:
+    "H2 2025": 36.66% of shipments within 5% of prediction, actuals 5.4% high
+    "2026 YTD": 37.32% within 5%, actuals 5.4% high
+  exceptions:
+    period: H2 2025
+    adjusted_shipments: 122
+    total_shipments: 513337
+    net_eur: 10600
+
+links:
+  invoices_article: https://backmarket.my.site.com/ssc/s/article/How-to-understand-your-BackShip-invoices
+  submit_request: https://backmarket.my.site.com/ssc/s/submit-new-request

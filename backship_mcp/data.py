@@ -52,6 +52,16 @@ def onboarding() -> dict[str, Any]:
 
 
 @lru_cache(maxsize=1)
+def billing() -> dict[str, Any]:
+    return _load("billing.yaml")
+
+
+@lru_cache(maxsize=1)
+def claims() -> dict[str, Any]:
+    return _load("claims.yaml")
+
+
+@lru_cache(maxsize=1)
 def mock_sellers() -> dict[str, Any]:
     """Optional demo personas. Absent file means "no data", which is fine."""
     try:
@@ -65,4 +75,6 @@ def reload() -> None:
     rate_card.cache_clear()
     coverage.cache_clear()
     onboarding.cache_clear()
+    billing.cache_clear()
+    claims.cache_clear()
     mock_sellers.cache_clear()

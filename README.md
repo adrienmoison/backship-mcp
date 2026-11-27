@@ -21,23 +21,49 @@ There are two halves:
 
 | Half | What it is | Who edits it |
 |---|---|---|
-| `data/*.yaml` | The BackShip facts: rate card, coverage, onboarding steps | **Product** |
+| `data/*.yaml` | The BackShip facts | **Product** |
 | `backship_mcp/*.py` | The logic that reads those facts and answers questions | Engineering |
+
+```
+data/
+  rate_card.yaml      pricing estimates, surcharges, insurance
+  billing.yaml        invoice schedule, sections, estimate-then-adjust
+  claims.yaml         incident types -> required documents, deadlines
+  coverage.yaml       countries, carriers, flows, structural exclusions
+  onboarding.yaml     the five guided journeys and every SSC link
+  mock_sellers.yaml   demo personas, for testing conversations
+```
 
 You can change what the bot says about BackShip pricing or onboarding by editing YAML.
 No code change, no deploy pipeline knowledge needed.
 
 ---
 
-## The five tools
+## The seven tools
 
-| Tool | What the seller asked | What it returns |
+One per seller scenario.
+
+| Scenario | Tool | What it returns |
 |---|---|---|
-| `get_backship_pricing` | "How much would BackShip cost me?" | Itemised estimate, likely billed range, and how pricing really works |
-| `check_backship_eligibility` | "Can I even use BackShip?" | Yes + supported routes, or an explicit list of blockers |
-| `get_backship_enrollment_status` | "Am I signed up? Why isn't it working?" | Subscription state and incomplete-setup detection |
-| `get_backship_onboarding_steps` | "How do I set this up?" | Ordered steps with prerequisites and help links |
-| `start_backship_activation` | "OK, I want it." | The exact Seller Support Center click path |
+| **Pricing** — "How much would BackShip cost me?" | `get_backship_pricing` | Itemised estimate, likely billed range, and how pricing is built |
+| **Billing** — "Why is this charge different from what I expected?" | `explain_backship_billing` | The estimate-then-adjust mechanism, which invoice section to look in and the exact heading to search for, and how to reconcile one order number |
+| **Claims** — "My parcel was lost / damaged / empty." | `get_backship_claim_requirements` | The 2-business-day deadline, then exactly which documents to supply, and what compensation to expect |
+| **Onboarding** — "How do I set this up?" | `get_backship_onboarding_steps` | Ordered steps with prerequisites and help links, across five journeys |
+| **Activation** — "OK, I want it." | `start_backship_activation` | The exact Seller Support Center click path |
+| **Eligibility** — "Can I even use BackShip?" | `check_backship_eligibility` | Yes plus supported routes, or an explicit list of blockers |
+| **Enrollment** — "Am I signed up? Why isn't it working?" | `get_backship_enrollment_status` | Subscription state and incomplete-setup detection |
+
+Two of these are worth singling out, because they are where the service
+actually loses sellers:
+
+- **Billing.** The answer already exists in a Seller Support Center article —
+  which has **41 total views**. The content is not missing, it is unfindable.
+  Delivering it inside the conversation where the question is asked is the
+  entire value.
+- **Claims.** Two things decide whether a seller gets compensated: having the
+  right document, and acting within **2 business days**. Both are knowable in
+  advance, and a seller who learns them late is simply not paid. The deadline
+  leads every claim response for that reason.
 
 ---
 
@@ -147,20 +173,45 @@ would reject it outright.
 ## Tests
 
 ```bash
-uv run pytest -q
+uv run pytest -q                        # 76 unit tests
+
+uv run python tests/compat_check_stdio.py   # stdio, via the official MCP SDK
+
+uv run uvicorn backship_mcp.server_http:app --port 8002 &
+uv run python tests/wire_check_http.py      # HTTP, lenient-client wire contract
 ```
+
+The wire check deliberately depends on nothing but `httpx`. It replicates a
+lenient client's exact behaviour rather than importing one, so this server
+stays usable by any MCP host instead of being coupled to a single consumer.
+
+**Not yet tested: whether a language model, given these tools, actually
+produces good seller answers.** Every test here exercises Python functions. In
+an MCP server the tool *descriptions* are effectively the prompt, and they have
+not been validated against a real model in conversation.
 
 ---
 
 ## Next steps
 
-- [ ] Replace `data/rate_card.yaml` with real rates from Shipping Core
-- [ ] Wire `get_backship_enrollment_status` to `GET /backship/v1/sellers/{id}/config`
-- [ ] Confirm the SSC activation form's final dropdown label
-- [ ] Get the per-country carrier matrix as data, not screenshots
-- [ ] Allow the chat agent to hold more than one MCP server at a time
-- [ ] Add prompt guidance to `system_instructions/` telling the model to always relay
-      the pricing disclaimer
+Ranked by whether they block a seller seeing this.
+
+**Blocks launch**
+- [ ] Replace `data/rate_card.yaml` with real rates from Shipping Core, or drop
+      the numbers and keep only the pricing model
+- [ ] Wire `get_backship_enrollment_status` to
+      `GET /backship/v1/sellers/{id}/config`
+
+**Needs confirming, does not block**
+- [ ] Whether the move to exact-amount billing has completed, and for which
+      carriers (`data/billing.yaml` → `announced_change`)
+- [ ] The SSC activation form's final dropdown label
+      (`data/onboarding.yaml` → `activation_request`)
+- [ ] The per-country carrier matrix, as data rather than screenshots
+
+**Worth doing regardless**
+- [ ] Test the tools in a real conversation and tune the descriptions on what
+      the model actually does with them
 
 ## Owners
 

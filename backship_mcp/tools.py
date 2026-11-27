@@ -119,6 +119,12 @@ def get_backship_pricing(
             "Your Back Office, under Options > Shipping, for your activated routes.",
             f"A Seller Support Center request: {_link('submit_request')}",
         ],
+        # Estimating a future shipment and explaining an issued invoice are
+        # different questions with different answers.
+        "if_asking_about_an_invoice_already_received": (
+            "Use explain_backship_billing instead: charges are billed as an estimate and "
+            "corrected on a later invoice, which is the usual reason an amount looks wrong."
+        ),
     }
 
     origin = countries.resolve(origin_country)
@@ -717,6 +723,178 @@ def start_backship_activation(
     return result
 
 
+
+# ---------------------------------------------------------------------------
+# Tool: explain_backship_billing
+# ---------------------------------------------------------------------------
+
+
+def explain_backship_billing(
+    question: str | None = None,
+    order_number: str | None = None,
+    **_: Any,
+) -> dict[str, Any]:
+    """Explain how a BackShip charge was arrived at.
+
+    Almost every "my invoice looks wrong" question is the estimate-then-adjust
+    mechanism working as designed, so the explanation leads with that rather
+    than with the invoice schedule.
+    """
+    bill = data.billing()
+    meta = bill.get("meta", {}) or {}
+
+    result: dict[str, Any] = {
+        "headline": (bill.get("how_it_works", {}) or {}).get("summary"),
+        "how_it_works": {
+            "steps": [
+                {"step": s.get("n"), "text": s.get("text")}
+                for s in ((bill.get("how_it_works", {}) or {}).get("steps") or [])
+            ],
+            "adjustment_lag": (bill.get("how_it_works", {}) or {}).get("adjustment_lag"),
+            "adjustments_per_order": (bill.get("how_it_works", {}) or {}).get(
+                "adjustments_per_order"
+            ),
+        },
+        "where_on_your_invoice": [
+            {
+                "section": section.get("number"),
+                "what_it_is": section.get("label"),
+                "search_your_invoice_for": section.get("heading_on_invoice"),
+                "contains": section.get("contains"),
+            }
+            for section in (bill.get("invoice_sections") or [])
+        ],
+        "when_invoices_arrive": bill.get("schedule"),
+        "why_your_amount_varies": [
+            {"reason": item.get("reason"), "detail": item.get("detail")}
+            for item in (bill.get("why_amounts_vary") or [])
+        ],
+        "how_to_reduce_adjustments": bill.get("how_to_reduce_adjustments"),
+        "content_version": meta.get("version"),
+        "source": meta.get("source_article"),
+    }
+
+    # A seller holding an order number wants the reconciliation walkthrough,
+    # not a general explanation.
+    steps = [
+        {"step": s.get("n"), "action": s.get("action"), "why_it_matters": s.get("why")}
+        for s in (bill.get("how_to_reconcile") or [])
+    ]
+    if order_number:
+        result["reconciling_order"] = order_number
+        result["how_to_reconcile_this_order"] = steps
+        result["expect"] = (
+            "The original charge and its adjustment will be on different invoices, "
+            "usually 2 to 3 invoices apart. Add them together to see what you "
+            f"actually paid for order {order_number}."
+        )
+    else:
+        result["how_to_reconcile_a_charge"] = steps
+
+    if question:
+        result["question_asked"] = question
+
+    # Compensation is not a billing adjustment; sellers routinely conflate them.
+    result["looking_for_compensation_instead"] = bill.get("tracking_refunds")
+
+    change = bill.get("announced_change", {}) or {}
+    if change:
+        result["planned_change"] = {
+            "summary": change.get("summary"),
+            "status": change.get("status"),
+            "confidence": change.get("confidence"),
+            "note": change.get("bot_guidance"),
+        }
+
+    result["if_it_still_looks_wrong"] = {
+        "action": "Open a Seller Support Center request with the order number and the invoice line.",
+        "link": (bill.get("links", {}) or {}).get("submit_request"),
+    }
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Tool: get_backship_claim_requirements
+# ---------------------------------------------------------------------------
+
+
+def get_backship_claim_requirements(incident: str | None = None, **_: Any) -> dict[str, Any]:
+    """What a seller must supply to be compensated for a BackShip incident.
+
+    The deadline leads every response: a seller who learns about it after two
+    business days have passed cannot be paid, however valid the claim.
+    """
+    claims = data.claims()
+    incidents = claims.get("incidents", {}) or {}
+    deadline = claims.get("deadline", {}) or {}
+
+    deadline_block = {
+        "business_days": deadline.get("business_days"),
+        "starts_from": deadline.get("starts_from"),
+        "applies_to": deadline.get("applies_to"),
+        "consequence": deadline.get("consequence"),
+        "authority": deadline.get("authority"),
+    }
+
+    key = (incident or "").strip().lower().replace("-", "_").replace(" ", "_")
+    spec = incidents.get(key)
+
+    if spec is None:
+        return {
+            "found": False,
+            "act_within": deadline_block,
+            "message": (
+                "Tell me which happened and I will list exactly what to supply."
+                if not incident
+                else f"I do not have a documented procedure for '{incident}'."
+            ),
+            "incident_types": [
+                {
+                    "id": iid,
+                    "label": (entry or {}).get("label"),
+                    "flow": (entry or {}).get("flow"),
+                    "describes": (entry or {}).get("describes"),
+                }
+                for iid, entry in incidents.items()
+            ],
+            "how_to_open": claims.get("how_to_open"),
+            "content_version": (claims.get("meta", {}) or {}).get("version"),
+        }
+
+    documents = []
+    needs_certificate = False
+    for doc in spec.get("required_documents") or []:
+        item: dict[str, Any] = {"document": doc.get("document")}
+        if doc.get("must_be"):
+            item["must_be"] = doc["must_be"]
+        if doc.get("why"):
+            item["why"] = doc["why"]
+        documents.append(item)
+        if "certificate of non-receipt" in str(doc.get("document", "")).lower():
+            needs_certificate = True
+
+    result: dict[str, Any] = {
+        "found": True,
+        "incident": key,
+        "label": spec.get("label"),
+        "flow": spec.get("flow"),
+        # Deliberately first: the deadline decides whether anything else matters.
+        "act_within": deadline_block,
+        "you_must_supply": documents,
+        "how_to_open": claims.get("how_to_open"),
+        "compensation": claims.get("compensation"),
+        "content_version": (claims.get("meta", {}) or {}).get("version"),
+    }
+    if spec.get("trigger"):
+        result["applies_when"] = spec["trigger"]
+    if spec.get("critical"):
+        result["critical"] = spec["critical"]
+    if needs_certificate:
+        # The single most common reason a valid claim is refused.
+        result["certificate_warning"] = claims.get("certificate_of_non_receipt")
+    return result
+
+
 # ---------------------------------------------------------------------------
 # MCP tool registry
 # ---------------------------------------------------------------------------
@@ -879,6 +1057,73 @@ TOOLS: list[dict[str, Any]] = [
             "required": [],
         },
         "handler": get_backship_onboarding_steps,
+    },
+    {
+        "name": "explain_backship_billing",
+        "description": (
+            "Explain how a seller's BackShip charge was calculated and why the amount on their "
+            "invoice differs from what they expected: the estimate-then-adjust mechanism, which "
+            "invoice sections to look in and the exact headings to search for, when invoices "
+            "arrive, why amounts vary (carriers bill on the greater of actual and volumetric "
+            "weight), and how to reconcile a specific order number across invoices. Use this "
+            "whenever a seller questions a BackShip charge, says their invoice looks wrong, asks "
+            "about a credit or debit they did not expect, or asks when they are billed. Pass the "
+            "order_number when the seller mentions one, to get the reconciliation walkthrough. "
+            "This is about invoices already issued; for an estimate of a future shipment use "
+            "get_backship_pricing instead."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "question": {
+                    "type": "string",
+                    "description": "The seller's billing question, in their own words.",
+                },
+                "order_number": {
+                    "type": "string",
+                    "description": (
+                        "The order number the seller is asking about, if they gave one. "
+                        "Switches the answer to a step-by-step reconciliation of that order."
+                    ),
+                },
+            },
+            "required": [],
+        },
+        "handler": explain_backship_billing,
+    },
+    {
+        "name": "get_backship_claim_requirements",
+        "description": (
+            "Return exactly what a seller must supply to be compensated when a BackShip parcel is "
+            "lost, arrives damaged, arrives empty, or shows no tracking, plus the deadline for "
+            "reporting it and how much compensation to expect. Use this as soon as a seller "
+            "reports any BackShip delivery problem, because there is a hard two-business-day "
+            "limit for reporting a parcel not received, damaged or empty, and a seller who misses "
+            "it cannot be paid however valid their claim. Always relay the deadline first. Call "
+            "without an incident to get the list of incident types and let the seller pick."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "incident": {
+                    "type": "string",
+                    "enum": [
+                        "forward_lost_no_tracking",
+                        "return_lost",
+                        "return_delivered_not_received",
+                        "return_damaged",
+                        "return_empty",
+                        "return_untracked_after_dropoff",
+                    ],
+                    "description": (
+                        "Which problem occurred. Omit it to list the options with a short "
+                        "description of each."
+                    ),
+                }
+            },
+            "required": [],
+        },
+        "handler": get_backship_claim_requirements,
     },
     {
         "name": "start_backship_activation",

@@ -1,0 +1,170 @@
+# ============================================================================
+# BackShip claims and incidents  --  PRODUCT-OWNED FILE
+# ============================================================================
+# "My BackShip parcel was lost / arrived damaged / arrived empty. What do I do?"
+#
+# Source: SSC article "Backship support guidelines".
+#
+# WHY THIS IS A SEPARATE TOOL
+# BackShip support handles roughly 9,000 tickets a month, and "sellers still
+# have to intervene on carrier claims" is a documented reason sellers distrust
+# the service. Two things decide whether a seller gets compensated: having the
+# right document, and acting inside 2 business days. Both are knowable in
+# advance, and a seller who learns them after the deadline is simply not paid.
+#
+# So this is not FAQ content. Surfacing the deadline at the moment a seller
+# reports a problem is the whole value.
+# ============================================================================
+
+meta:
+  version: "2026-11"
+  confidence: high
+  source: SSC article "Backship support guidelines"
+
+# ---------------------------------------------------------------------------
+# The deadline. Surface this on EVERY claim answer, first, before documents.
+# ---------------------------------------------------------------------------
+deadline:
+  business_days: 2
+  starts_from: >-
+    The moment tracking indicates the parcel was received and this is confirmed
+    by a notification in the after-sales service.
+  applies_to:
+    - Parcel not received
+    - Parcel received damaged
+    - Parcel received empty
+  authority: Quality Charter, article 3.5.2
+  consequence: >-
+    Miss it and Back Market may be unable to compensate you, however valid the
+    claim.
+  bot_guidance: >-
+    State the 2 business day limit before anything else, and ask the seller
+    when tracking showed receipt so they know whether they are still in time.
+
+# ---------------------------------------------------------------------------
+# How to open a claim.
+# ---------------------------------------------------------------------------
+how_to_open:
+  channel: Seller Support Center request
+  url: https://backmarket.my.site.com/ssc/s/submit-new-request
+  note: >-
+    Attach the required documents to the request. An incomplete claim is the
+    most common reason compensation is refused.
+
+# ---------------------------------------------------------------------------
+# Incidents, keyed by id. Each one lists exactly what must be supplied.
+# ---------------------------------------------------------------------------
+incidents:
+
+  forward_lost_no_tracking:
+    id: forward_lost_no_tracking
+    flow: forward
+    label: Outbound parcel lost, or tracking never moved
+    describes: >-
+      You shipped to a customer and the tracking shows no movement at all.
+    required_documents:
+      - document: Proof of handover from the carrier
+        must_be: Stamped and dated
+        why: >-
+          It is the only way to show the carrier actually took the parcel.
+    critical: >-
+      Without a stamped, dated proof of handover, Back Market cannot compensate
+      you for the loss. Get one at the moment of handover, not afterwards.
+    confidence: high
+
+  return_lost:
+    id: return_lost
+    flow: return
+    label: Return parcel lost in transit
+    describes: >-
+      A customer sent a return, the tracking moved and then stopped for 6 days
+      or more.
+    trigger: Tracking has been stationary for 6 days
+    required_documents:
+      - document: Certificate of non-receipt
+        must_be: >-
+          Completed by you, ticking "The package is declared «lost» by the
+          carrier"
+    confidence: high
+
+  return_delivered_not_received:
+    id: return_delivered_not_received
+    flow: return
+    label: Return marked delivered but never arrived
+    describes: Tracking says delivered; you never received the parcel.
+    required_documents:
+      - document: Certificate of non-receipt
+        must_be: Completed by you
+    confidence: high
+
+  return_damaged:
+    id: return_damaged
+    flow: return
+    label: Product arrived damaged
+    describes: The returned product reached you damaged.
+    required_documents:
+      - document: Photo of the packaging
+      - document: Photo of the label on the parcel
+      - document: Photo of the damaged product
+        must_be: With the damage clearly visible
+    confidence: high
+
+  return_empty:
+    id: return_empty
+    flow: return
+    label: Parcel arrived empty
+    describes: The parcel reached you with nothing in it.
+    required_documents:
+      - document: Certificate of non-receipt
+      - document: Photo of the packaging
+      - document: Photo of the label
+      - document: Photo of the inside of the parcel
+    confidence: high
+
+  return_untracked_after_dropoff:
+    id: return_untracked_after_dropoff
+    flow: return
+    label: No tracking since the customer dropped it off
+    describes: >-
+      The customer says they dropped the parcel off but tracking shows nothing
+      since.
+    required_documents:
+      - document: Certificate of non-receipt
+        must_be: Completed by you
+      - document: Proof of drop-off from the customer
+    confidence: high
+
+# ---------------------------------------------------------------------------
+# The mistake that voids otherwise valid claims.
+# ---------------------------------------------------------------------------
+certificate_of_non_receipt:
+  common_mistake: >-
+    Putting the customer's postal address on the certificate.
+  correct: >-
+    Use YOUR postal address. The certificate states that *you* did not receive
+    the product, so it must carry your address.
+  bot_guidance: >-
+    Whenever a certificate of non-receipt is required, warn about the address
+    before the seller fills it in.
+
+# ---------------------------------------------------------------------------
+# What a seller gets paid, and where to look for it.
+# ---------------------------------------------------------------------------
+compensation:
+  returns:
+    amount: The gross merchandise value of the product, minus the Back Market commission.
+    confidence: high
+  change_of_mind_returns:
+    note: >-
+      The Back Market commission is refunded to you automatically within a few
+      weeks. You do not need to do anything.
+    confidence: high
+  where_to_track:
+    path: Back Office, then Finance, then Merchant Compensation
+    search_by: Order number
+    note: >-
+      Compensation appears here, not as a billing adjustment on your invoice.
+
+links:
+  support_guidelines: https://backmarket.my.site.com/ssc/s/article/Backship-support-guidelines
+  submit_request: https://backmarket.my.site.com/ssc/s/submit-new-request

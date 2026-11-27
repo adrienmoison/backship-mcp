@@ -34,7 +34,7 @@ async def main() -> None:
             print(f"[2] tools/list OK, discovered {len(listed.tools)}:")
             for tool in listed.tools:
                 print(f"      - {tool.name}")
-            assert len(listed.tools) == 5
+            assert len(listed.tools) == 7
 
             result = await session.call_tool(
                 "get_backship_pricing",
@@ -63,6 +63,25 @@ async def main() -> None:
             print(f"      eligible={payload['eligible']}")
             print(f"      blockers={[b['id'] for b in payload['blockers']]}")
             assert payload["eligible"] is False
+
+            result = await session.call_tool(
+                "explain_backship_billing", {"order_number": "ORD-881"}
+            )
+            payload = json.loads(result.content[0].text)
+            print("[5] tools/call explain_backship_billing OK")
+            print(f"      reconciling={payload['reconciling_order']}")
+            print(f"      invoice sections={[s['section'] for s in payload['where_on_your_invoice']]}")
+            assert payload["reconciling_order"] == "ORD-881"
+
+            result = await session.call_tool(
+                "get_backship_claim_requirements", {"incident": "return_empty"}
+            )
+            payload = json.loads(result.content[0].text)
+            print("[6] tools/call get_backship_claim_requirements OK")
+            print(f"      deadline={payload['act_within']['business_days']} business days")
+            print(f"      documents required={len(payload['you_must_supply'])}")
+            assert payload["act_within"]["business_days"] == 2
+            assert payload["certificate_warning"]
 
     print("\nSTDIO TRANSPORT CHECKS PASSED")
 

@@ -6,6 +6,8 @@ uncertainty always attached, and structural exclusions answered honestly.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from backship_mcp import countries, tools
@@ -329,7 +331,7 @@ def test_activation_separates_unknown_flows() -> None:
 
 def test_registry_is_well_formed() -> None:
     definitions = tools.public_tool_definitions()
-    assert len(definitions) == 5
+    assert len(definitions) == 7
     for spec in definitions:
         assert spec["name"]
         # The description is the only thing the model sees when deciding to
@@ -354,3 +356,192 @@ def test_call_dispatches_by_name() -> None:
 def test_call_rejects_unknown_tool() -> None:
     with pytest.raises(KeyError):
         tools.call("get_backship_horoscope", {})
+
+
+# ---------------------------------------------------------------------------
+# Billing
+# ---------------------------------------------------------------------------
+
+
+def test_billing_leads_with_the_estimate_then_adjust_mechanism() -> None:
+    """Nearly every "my invoice is wrong" question is this mechanism working."""
+    result = tools.explain_backship_billing()
+    assert "estimate" in result["headline"].lower()
+    steps = result["how_it_works"]["steps"]
+    assert [s["step"] for s in steps] == sorted(s["step"] for s in steps)
+    assert result["how_it_works"]["adjustment_lag"]
+
+
+def test_billing_gives_the_exact_invoice_headings_to_search_for() -> None:
+    """A seller staring at a PDF needs the literal string, not a description."""
+    result = tools.explain_backship_billing()
+    sections = {s["section"]: s for s in result["where_on_your_invoice"]}
+    assert 6 in sections and 7 in sections
+    assert "BACKSHIP" in sections[6]["search_your_invoice_for"]
+    assert sections[7]["search_your_invoice_for"]
+
+
+def test_billing_explains_why_the_amount_moves() -> None:
+    result = tools.explain_backship_billing()
+    reasons = " ".join(r["reason"] + " " + (r["detail"] or "") for r in result["why_your_amount_varies"])
+    # Volumetric weight is the single most common surprise.
+    assert "volumetric" in reasons.lower()
+    assert result["how_to_reduce_adjustments"]
+
+
+def test_billing_invoice_schedule_is_present() -> None:
+    result = tools.explain_backship_billing()
+    assert result["when_invoices_arrive"]["invoice_days_of_month"] == [6, 16, 26]
+
+
+def test_billing_with_an_order_number_switches_to_reconciliation() -> None:
+    result = tools.explain_backship_billing(order_number="ORD-881")
+    assert result["reconciling_order"] == "ORD-881"
+    assert result["how_to_reconcile_this_order"]
+    assert "ORD-881" in result["expect"]
+    # The generic variant is not also returned, so the model gets one answer.
+    assert "how_to_reconcile_a_charge" not in result
+
+
+def test_billing_without_an_order_number_gives_generic_steps() -> None:
+    result = tools.explain_backship_billing()
+    assert result["how_to_reconcile_a_charge"]
+    assert "reconciling_order" not in result
+
+
+def test_billing_distinguishes_compensation_from_adjustments() -> None:
+    """Sellers routinely conflate the two; the paths are different."""
+    result = tools.explain_backship_billing()
+    compensation = result["looking_for_compensation_instead"]
+    assert "Merchant Compensation" in compensation["path"]
+
+
+def test_billing_does_not_promise_the_announced_change() -> None:
+    result = tools.explain_backship_billing()
+    change = result["planned_change"]
+    assert change["confidence"] == "low"
+    assert "not confirmed" in change["status"].lower()
+
+
+def test_billing_never_surfaces_internal_performance_data() -> None:
+    """The internal variance stats invite a complaint rather than resolve one."""
+    blob = json.dumps(tools.explain_backship_billing()).lower()
+    for leak in ("36.66", "37.32", "internal_only", "513337", "latency"):
+        assert leak not in blob, f"internal billing data leaked: {leak}"
+
+
+# ---------------------------------------------------------------------------
+# Claims
+# ---------------------------------------------------------------------------
+
+
+def test_claims_lists_incident_types_when_none_given() -> None:
+    result = tools.get_backship_claim_requirements()
+    assert result["found"] is False
+    ids = {i["id"] for i in result["incident_types"]}
+    assert "return_damaged" in ids
+    assert "forward_lost_no_tracking" in ids
+    # Even the "pick one" answer must carry the deadline.
+    assert result["act_within"]["business_days"] == 2
+
+
+@pytest.mark.parametrize(
+    "incident",
+    [
+        "forward_lost_no_tracking",
+        "return_lost",
+        "return_delivered_not_received",
+        "return_damaged",
+        "return_empty",
+        "return_untracked_after_dropoff",
+    ],
+)
+def test_every_advertised_incident_resolves(incident: str) -> None:
+    """Guards against the tool schema offering an incident the data lacks."""
+    result = tools.get_backship_claim_requirements(incident=incident)
+    assert result["found"] is True
+    assert result["you_must_supply"]
+
+
+@pytest.mark.parametrize(
+    "incident",
+    [
+        "forward_lost_no_tracking",
+        "return_lost",
+        "return_damaged",
+        "return_empty",
+    ],
+)
+def test_deadline_is_always_present(incident: str) -> None:
+    """A seller past two business days cannot be paid, so this cannot be omitted."""
+    result = tools.get_backship_claim_requirements(incident=incident)
+    assert result["act_within"]["business_days"] == 2
+    assert result["act_within"]["consequence"]
+
+
+def test_damaged_claim_requires_the_three_photos() -> None:
+    result = tools.get_backship_claim_requirements(incident="return_damaged")
+    docs = " ".join(d["document"].lower() for d in result["you_must_supply"])
+    assert "packaging" in docs
+    assert "label" in docs
+    assert "damaged product" in docs
+
+
+def test_forward_loss_states_the_hard_requirement() -> None:
+    """No stamped proof of handover means no compensation at all."""
+    result = tools.get_backship_claim_requirements(incident="forward_lost_no_tracking")
+    assert "stamped" in result["you_must_supply"][0]["must_be"].lower()
+    assert "cannot compensate" in result["critical"].lower()
+
+
+def test_certificate_claims_warn_about_the_address_mistake() -> None:
+    """Using the customer's address is the usual reason a valid claim fails."""
+    result = tools.get_backship_claim_requirements(incident="return_empty")
+    warning = result["certificate_warning"]
+    assert "customer" in warning["common_mistake"].lower()
+    assert "your postal address" in warning["correct"].lower()
+
+
+def test_photo_only_claim_has_no_certificate_warning() -> None:
+    result = tools.get_backship_claim_requirements(incident="return_damaged")
+    assert "certificate_warning" not in result
+
+
+def test_claims_state_what_compensation_to_expect() -> None:
+    result = tools.get_backship_claim_requirements(incident="return_lost")
+    compensation = result["compensation"]
+    assert "commission" in compensation["returns"]["amount"].lower()
+    assert compensation["where_to_track"]["path"]
+
+
+def test_unknown_incident_lists_the_real_ones() -> None:
+    result = tools.get_backship_claim_requirements(incident="eaten_by_a_dog")
+    assert result["found"] is False
+    assert result["incident_types"]
+    assert "eaten_by_a_dog" in result["message"]
+
+
+# ---------------------------------------------------------------------------
+# Scenario coverage: every scenario the product asked for has a tool
+# ---------------------------------------------------------------------------
+
+
+def test_pricing_points_at_billing_for_invoice_questions() -> None:
+    """Estimating a shipment and explaining an invoice are different answers."""
+    result = tools.get_backship_pricing(
+        destination_country="DE", product_type="laptop", origin_country="FR"
+    )
+    assert "explain_backship_billing" in result["if_asking_about_an_invoice_already_received"]
+
+
+def test_all_requested_scenarios_have_a_tool() -> None:
+    names = {t["name"] for t in tools.public_tool_definitions()}
+    assert names == {
+        "get_backship_pricing",
+        "explain_backship_billing",
+        "get_backship_claim_requirements",
+        "get_backship_onboarding_steps",
+        "start_backship_activation",
+        "check_backship_eligibility",
+        "get_backship_enrollment_status",
+    }
