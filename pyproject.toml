@@ -18,6 +18,10 @@ dev = [
     "pytest>=8.0",
     "httpx>=0.27",
 ]
+# scripts/chat_demo.py only: talk to the tools through a real LLM.
+demo = [
+    "google-genai>=1.0",
+]
 
 [project.scripts]
 backship-mcp-stdio = "backship_mcp.server_stdio:main"

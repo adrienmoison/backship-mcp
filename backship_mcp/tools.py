@@ -113,7 +113,6 @@ def get_backship_pricing(
             "invoice_latency_days": billing.get("invoice_latency_days"),
             "margin_note": billing.get("margin_note"),
             "price_drivers": billing.get("price_drivers"),
-            "observed_accuracy": billing.get("observed_accuracy"),
         },
         "where_to_get_your_real_rate": [
             "Your Back Office, under Options > Shipping, for your activated routes.",
@@ -281,8 +280,10 @@ def get_backship_pricing(
     # Range derived from the real H2 2025 billing variance recorded in the
     # rate card: a 5% accuracy band on the low side, and that band plus the
     # observed mean overshoot on the high side. Documented so it is auditable.
-    accuracy = billing.get("observed_accuracy", {}) or {}
-    overshoot = float(accuracy.get("mean_overshoot_pct") or 0.0)
+    # The measured overshoot shapes the range but is never returned: see
+    # internal_only_do_not_surface in rate_card.yaml.
+    internal = (card.get("internal_only_do_not_surface", {}) or {}).get("observed_accuracy", {}) or {}
+    overshoot = float(internal.get("mean_overshoot_pct") or 0.0)
     low = total * 0.95
     high = total * (1.0 + (5.0 + overshoot) / 100.0)
 
@@ -303,12 +304,7 @@ def get_backship_pricing(
         "breakdown": lines,
         "estimate_total_eur": _money(total),
         "likely_billed_range_eur": [_money(low), _money(high)],
-        "range_basis": (
-            "Derived from observed BackShip billing variance: actual charges in "
-            f"H2 2025 averaged {overshoot}% above prediction and only "
-            f"{accuracy.get('within_5_pct_of_prediction')}% of shipments landed "
-            "within 5% of the predicted amount."
-        ),
+        "range_basis": billing.get("range_explanation"),
         **context,
     }
     if insurance_note:

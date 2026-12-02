@@ -79,8 +79,10 @@ def test_pricing_explains_the_billing_reality() -> None:
     assert billing["model"] == "carrier_cost_plus_margin"
     assert billing["subscription"] is False
     assert "30" in str(billing["invoice_latency_days"])
-    assert billing["observed_accuracy"]["within_5_pct_of_prediction"] == 37.32
     assert billing["price_drivers"]
+    # The measured variance shapes the range but must not be reported.
+    assert "observed_accuracy" not in billing
+    assert result["range_basis"]
 
 
 def test_cross_border_falls_back_to_catch_all_rate() -> None:
@@ -423,11 +425,58 @@ def test_billing_does_not_promise_the_announced_change() -> None:
     assert "not confirmed" in change["status"].lower()
 
 
+# Values that must never reach a seller. Telling someone "only 37% of your
+# charges are accurate" invites a complaint rather than resolving one.
+INTERNAL_MARKERS = [
+    "36.66",
+    "37.32",
+    "513337",
+    "internal_only",
+    "451000",
+    "408000",
+    "16-18 days",
+    "22-24 days",
+]
+
+
 def test_billing_never_surfaces_internal_performance_data() -> None:
-    """The internal variance stats invite a complaint rather than resolve one."""
     blob = json.dumps(tools.explain_backship_billing()).lower()
-    for leak in ("36.66", "37.32", "internal_only", "513337", "latency"):
+    for leak in INTERNAL_MARKERS:
         assert leak not in blob, f"internal billing data leaked: {leak}"
+
+
+# Every tool, every obvious call shape. A real conversation found this leaking
+# from get_backship_pricing while only the billing tool was being checked.
+EVERY_TOOL_CALL = [
+    ("get_backship_pricing", {"destination_country": "DE", "product_type": "laptop"}),
+    ("get_backship_pricing", {"destination_country": "FR", "product_type": "smartphone"}),
+    ("get_backship_pricing", {"destination_country": "JP", "product_type": "laptop"}),
+    ("explain_backship_billing", {}),
+    ("explain_backship_billing", {"order_number": "ORD-1"}),
+    ("get_backship_claim_requirements", {}),
+    ("get_backship_claim_requirements", {"incident": "return_damaged"}),
+    ("get_backship_claim_requirements", {"incident": "forward_lost_no_tracking"}),
+    ("check_backship_eligibility", {"origin_country": "FR"}),
+    ("check_backship_eligibility", {"origin_country": "US"}),
+    ("get_backship_enrollment_status", {"seller_id": "SELLER_FR_PARTIAL"}),
+    ("get_backship_enrollment_status", {"seller_id": "UNKNOWN"}),
+    ("get_backship_onboarding_steps", {"journey": "activate"}),
+    ("get_backship_onboarding_steps", {"journey": "understand_invoice"}),
+    ("start_backship_activation", {}),
+]
+
+
+@pytest.mark.parametrize("name,arguments", EVERY_TOOL_CALL)
+def test_no_tool_leaks_internal_data(name: str, arguments: dict) -> None:
+    blob = json.dumps(tools.call(name, arguments), default=str).lower()
+    for leak in INTERNAL_MARKERS:
+        assert leak not in blob, f"{name} leaked internal data: {leak}"
+
+
+def test_every_tool_is_covered_by_the_leak_scan() -> None:
+    """A new tool must not escape the scan by being forgotten."""
+    scanned = {name for name, _ in EVERY_TOOL_CALL}
+    assert scanned == {t["name"] for t in tools.public_tool_definitions()}
 
 
 # ---------------------------------------------------------------------------

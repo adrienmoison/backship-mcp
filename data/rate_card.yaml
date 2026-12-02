@@ -131,23 +131,27 @@ billing_model:
     - Your own monthly BackShip volume
     - Fuel and carrier-specific surcharges
     - Premium Protection, if you opt in
-  # From the H2 2025 billing review. Telling sellers this up front is what
-  # builds trust, even though it is unflattering.
+  # Seller-safe explanation of the range the pricing tool returns. The
+  # underlying measurements live under internal_only_do_not_surface below:
+  # telling a seller "only 37% of charges are accurate" invites a complaint
+  # rather than resolving one.
+  range_explanation: >-
+    BackShip charges are based on the real carrier cost, so the amount on your
+    invoice moves around the estimate. This range reflects how BackShip charges
+    have historically compared with their estimates.
+
+# ---------------------------------------------------------------------------
+# NOT FOR SELLERS. Used to compute the estimate range, never returned.
+# A test asserts none of these values appear in any tool response.
+# ---------------------------------------------------------------------------
+internal_only_do_not_surface:
   observed_accuracy:
     period: 2026 year-to-date (through 10 August)
     within_5_pct_of_prediction: 37.32
     mean_overshoot_pct: 5.4
-    note: >-
-      In 2026 to date only 37.3% of shipments were billed within 5% of the
-      predicted amount, and actual charges ran about 5.4% above prediction
-      (roughly 408k EUR). H2 2025 was almost identical at 36.7% and +5.4%, so
-      this is a stable characteristic of the service rather than a blip. Expect
-      month-to-month variation on the same product.
     history:
       "H2 2025": { within_5_pct: 36.66, overshoot_pct: 5.4, overshoot_eur: 451000 }
       "2026 YTD": { within_5_pct: 37.32, overshoot_pct: 5.4, overshoot_eur: 408000 }
-  # Billing exceptions are rare, which is worth saying: the problem is
-  # predictability, not systematic error.
   billing_exceptions:
     period: H2 2025
     adjusted_shipments: 122
