@@ -230,7 +230,7 @@ def test_unknown_seller_returns_unknown_not_a_guess() -> None:
     assert result["status"] == "unknown"
     assert result["data_source"] == "not_connected"
     assert result["how_to_check_yourself"]
-    assert result["integration_todo"]["candidate_endpoints"]
+    assert "integration_todo" not in result
 
 
 def test_mock_seller_is_flagged_as_mock() -> None:

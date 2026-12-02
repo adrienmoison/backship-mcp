@@ -548,16 +548,9 @@ def check_backship_eligibility(
 # Tool: get_backship_enrollment_status
 # ---------------------------------------------------------------------------
 
-# Where engineering must wire this tool to real data. Surfaced in the tool
-# response so the gap is visible rather than buried in a ticket.
-_ENROLLMENT_REAL_SOURCES = [
-    "GET /backship/v1/sellers/{seller_id}/config  (shipping-service)",
-    "GET /bm/merchant/{seller_public_id}/shipping-configuration/  (Badoom)",
-    "GET merchants/shipping-methods/metadata  (Delivery Promise Backbone)",
-]
-
 
 def get_backship_enrollment_status(seller_id: str, **_: Any) -> dict[str, Any]:
+    seller_id = _validate_string(seller_id, "seller_id")
     sellers = data.mock_sellers()
     record = sellers.get(seller_id)
 
@@ -575,10 +568,6 @@ def get_backship_enrollment_status(seller_id: str, **_: Any) -> dict[str, Any]:
                 "appears as a carrier for a country, it is active for that country.",
                 f"Or open a Seller Support Center request: {_link('submit_request')}",
             ],
-            "integration_todo": {
-                "owner": "Shipping Core squad",
-                "candidate_endpoints": _ENROLLMENT_REAL_SOURCES,
-            },
         }
 
     both, _dest_only, _unsupported = _forward_groups()

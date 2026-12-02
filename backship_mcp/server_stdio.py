@@ -72,7 +72,7 @@ async def _on_call_tool(
 
     try:
         result = tools.call(params.name, params.arguments or {})
-    except TypeError as exc:
+    except (TypeError, ValueError) as exc:
         # Bad or missing arguments from the model: reported as a tool error so
         # it can correct itself, rather than crashing the session.
         return text(f"Invalid arguments for '{params.name}': {exc}", is_error=True)

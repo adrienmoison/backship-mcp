@@ -64,9 +64,14 @@ def _text_result(payload: Any, is_error: bool = False) -> dict[str, Any]:
 def _verify_auth(request: Request) -> bool:
     if not _AUTH_TOKEN:
         return True
-    provided = request.headers.get("authorization", "")
-    expected = f"Bearer {_AUTH_TOKEN}"
-    return hmac.compare_digest(provided, expected)
+    try:
+        provided = request.headers.get("authorization", "")
+        expected = f"Bearer {_AUTH_TOKEN}"
+        return hmac.compare_digest(
+            provided.encode("utf-8", errors="ignore"), expected.encode("utf-8")
+        )
+    except (UnicodeEncodeError, ValueError, AttributeError, TypeError):
+        return False
 
 
 @app.get("/health", response_model=None)
