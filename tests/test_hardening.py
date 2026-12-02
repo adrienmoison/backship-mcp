@@ -163,3 +163,32 @@ def test_internal_error_masked_in_http_transport(client, monkeypatch):
     assert "secret/path" not in content
     assert "failed unexpectedly" in content
 
+
+def test_null_values_rejected_in_reload(tmp_path, monkeypatch):
+    orig_dir = data._DEFAULT_DATA_DIR
+    for name in ("rate_card.yaml", "coverage.yaml", "onboarding.yaml", "billing.yaml", "claims.yaml", "mock_sellers.yaml"):
+        src = orig_dir / name
+        if src.is_file():
+            (tmp_path / name).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+
+    monkeypatch.setenv("BACKSHIP_MCP_DATA_DIR", str(tmp_path))
+    data.reload()
+
+    bad_file = tmp_path / "rate_card.yaml"
+    orig_content = bad_file.read_text(encoding="utf-8")
+    try:
+        # Test null fuel surcharge value is rejected
+        bad_file.write_text(orig_content.replace("value: 1.0", "value: null"), encoding="utf-8")
+        with pytest.raises(ValueError, match="Reload failed"):
+            data.reload()
+
+        # Test null insurance value is rejected
+        bad_file.write_text(orig_content.replace("value: 0.86", "value: null"), encoding="utf-8")
+        with pytest.raises(ValueError, match="Reload failed"):
+            data.reload()
+    finally:
+        bad_file.write_text(orig_content, encoding="utf-8")
+        monkeypatch.undo()
+        data.reload()
+
+

@@ -100,7 +100,10 @@ uv pip install -e '.[dev]'
 
 ### Option A — HTTP, for the Seller Chat Agent
 
+For local development or testing without an auth token, set the explicit opt-out:
+
 ```bash
+export BACKSHIP_MCP_ALLOW_UNAUTHENTICATED=1
 uv run uvicorn backship_mcp.server_http:app --port 8002
 ```
 
@@ -109,6 +112,8 @@ Check it's alive:
 ```bash
 curl -s localhost:8002/health | python3 -m json.tool
 ```
+
+*(Note: In production or whenever `BACKSHIP_MCP_AUTH_TOKEN` is set, all endpoints—including `/health` and `/reload`—strictly require `Authorization: Bearer <token>`.)*
 
 > ### Required configuration — seller isolation
 >
@@ -173,11 +178,11 @@ would reject it outright.
 ## Tests
 
 ```bash
-uv run pytest -q                        # 76 unit tests
+uv run pytest -q                        # 99 unit tests
 
 uv run python tests/compat_check_stdio.py   # stdio, via the official MCP SDK
 
-uv run uvicorn backship_mcp.server_http:app --port 8002 &
+BACKSHIP_MCP_ALLOW_UNAUTHENTICATED=1 uv run uvicorn backship_mcp.server_http:app --port 8002 &
 uv run python tests/wire_check_http.py      # HTTP, lenient-client wire contract
 ```
 

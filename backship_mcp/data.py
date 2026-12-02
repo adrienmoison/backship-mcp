@@ -77,8 +77,16 @@ def _validate_rate_card(d: dict[str, Any]) -> None:
             if not isinstance(fuel, dict):
                 raise TypeError("rate_card.yaml surcharges.fuel must be a mapping")
             fuel_val = fuel.get("value")
-            if fuel_val is not None and (isinstance(fuel_val, bool) or not isinstance(fuel_val, (int, float))):
+            if fuel_val is None or isinstance(fuel_val, bool) or not isinstance(fuel_val, (int, float)):
                 raise TypeError(f"surcharges.fuel.value must be a number, got {fuel_val!r}")
+
+    insurance = d.get("insurance")
+    if insurance is not None:
+        if not isinstance(insurance, dict):
+            raise TypeError("rate_card.yaml 'insurance' must be a mapping")
+        ins_val = insurance.get("value")
+        if ins_val is None or isinstance(ins_val, bool) or not isinstance(ins_val, (int, float)):
+            raise TypeError(f"insurance.value must be a number, got {ins_val!r}")
 
 
 def _validate_coverage(d: dict[str, Any]) -> None:
