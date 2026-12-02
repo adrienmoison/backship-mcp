@@ -72,10 +72,16 @@ async def _on_call_tool(
 
     try:
         result = tools.call(params.name, params.arguments or {})
-    except (TypeError, ValueError) as exc:
+    except tools.ToolValidationError as exc:
         # Bad or missing arguments from the model: reported as a tool error so
         # it can correct itself, rather than crashing the session.
         return text(f"Invalid arguments for '{params.name}': {exc}", is_error=True)
+    except Exception:  # noqa: BLE001
+        return text(
+            f"The '{params.name}' tool failed unexpectedly. Please try again or "
+            "ask the seller to contact Seller Support.",
+            is_error=True,
+        )
 
     return text(json.dumps(result, ensure_ascii=False, indent=2, default=str))
 

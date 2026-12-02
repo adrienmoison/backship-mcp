@@ -366,7 +366,7 @@ async def ask(request: Request) -> JSONResponse:
     logger.info("seller: %s", message)
     try:
         return JSONResponse(await _conversation.ask(message))
-    except Exception as exc:  # noqa: BLE001 - a test harness should show the error
+    except Exception as exc:
         logger.exception("ask failed")
         return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=500)
 

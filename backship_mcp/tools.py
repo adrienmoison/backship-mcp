@@ -17,7 +17,8 @@ Design rules enforced here:
 from __future__ import annotations
 
 import math
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from backship_mcp import countries, data
 
@@ -28,7 +29,6 @@ from backship_mcp import countries, data
 
 class ToolValidationError(ValueError):
     """Raised when tool arguments are invalid or malformed."""
-    pass
 
 
 def _validate_number(val: Any, name: str, min_val: float | None = 0.0) -> float | None:
@@ -346,10 +346,8 @@ def get_backship_pricing(
     # observed mean overshoot on the high side. Documented so it is auditable.
     # The measured overshoot shapes the range but is never returned: see
     # internal_only_do_not_surface in rate_card.yaml.
-    internal = (card.get("internal_only_do_not_surface", {}) or {}).get("observed_accuracy", {}) or {}
-    overshoot = float(internal.get("mean_overshoot_pct") or 0.0)
-    low = round((total * 0.95) * 2) / 2
-    high = round((total * 1.12) * 2 + 0.5, 1)
+    low = _money(round((total * 0.95) * 2) / 2)
+    high = _money(round((total * 1.12) * 2) / 2)
     if low >= total:
         low = _money(total * 0.9)
     if high <= total:
@@ -557,11 +555,19 @@ def check_backship_eligibility(
         "returns": origin in both or bool(partial_flows.get("returns")),
         "trade_in": origin in both or bool(partial_flows.get("trade_in")),
         "collection_points": [
-            cp
+            {
+                "country": str(cp.get("country", "")),
+                "carrier": str(cp.get("carrier", "")),
+                "note": cp.get("note"),
+            }
             for cp in (cov.get("collection_points") or [])
             if str(cp.get("country", "")).upper() == origin
         ],
-        "regular_pickup": cov.get("regular_pickup"),
+        "regular_pickup": {
+            "available": bool((cov.get("regular_pickup") or {}).get("available")),
+            "setup_lead_time": (cov.get("regular_pickup") or {}).get("setup_lead_time"),
+            "note": (cov.get("regular_pickup") or {}).get("note"),
+        } if cov.get("regular_pickup") else None,
     }
     return result
 
@@ -586,8 +592,10 @@ def get_backship_enrollment_status(seller_id: str, **_: Any) -> dict[str, Any]:
                 "yet connected to live BackShip data."
             ),
             "how_to_check_yourself": [
-                "Open your Back Office and go to Options > Shipping. If BackShip "
-                "appears as a carrier for a country, it is active for that country.",
+                (
+                    "Open your Back Office and go to Options > Shipping. If BackShip "
+                    "appears as a carrier for a country, it is active for that country."
+                ),
                 f"Or open a Seller Support Center request: {_link('submit_request')}",
             ],
         }
@@ -833,7 +841,12 @@ def explain_backship_billing(
             }
             for section in (bill.get("invoice_sections") or [])
         ],
-        "when_invoices_arrive": bill.get("schedule"),
+        "when_invoices_arrive": {
+            "invoice_days_of_month": (bill.get("schedule") or {}).get("invoice_days_of_month"),
+            "period": (bill.get("schedule") or {}).get("period"),
+            "where": (bill.get("schedule") or {}).get("where"),
+            "note": (bill.get("schedule") or {}).get("note"),
+        },
         "why_your_amount_varies": [
             {"reason": item.get("reason"), "detail": item.get("detail")}
             for item in (bill.get("why_amounts_vary") or [])
@@ -864,7 +877,15 @@ def explain_backship_billing(
         result["question_asked"] = question
 
     # Compensation is not a billing adjustment; sellers routinely conflate them.
-    result["looking_for_compensation_instead"] = bill.get("tracking_refunds")
+    refunds = bill.get("tracking_refunds")
+    if refunds:
+        result["looking_for_compensation_instead"] = {
+            "path": refunds.get("path"),
+            "search_by": refunds.get("search_by"),
+            "note": refunds.get("note"),
+        }
+    else:
+        result["looking_for_compensation_instead"] = None
 
     change = bill.get("announced_change", {}) or {}
     if change:
@@ -906,6 +927,13 @@ def get_backship_claim_requirements(incident: str | None = None, **_: Any) -> di
     key = (incident or "").strip().lower().replace("-", "_").replace(" ", "_")
     spec = incidents.get(key)
 
+    how_to_open_raw = claims.get("how_to_open")
+    how_to_open_proj = {
+        "channel": how_to_open_raw.get("channel"),
+        "url": how_to_open_raw.get("url"),
+        "note": how_to_open_raw.get("note"),
+    } if isinstance(how_to_open_raw, dict) else None
+
     if spec is None:
         return {
             "found": False,
@@ -924,7 +952,7 @@ def get_backship_claim_requirements(incident: str | None = None, **_: Any) -> di
                 }
                 for iid, entry in incidents.items()
             ],
-            "how_to_open": claims.get("how_to_open"),
+            "how_to_open": how_to_open_proj,
             "content_version": (claims.get("meta", {}) or {}).get("version"),
         }
 
@@ -940,6 +968,21 @@ def get_backship_claim_requirements(incident: str | None = None, **_: Any) -> di
         if "certificate of non-receipt" in str(doc.get("document", "")).lower():
             needs_certificate = True
 
+    comp_raw = claims.get("compensation")
+    compensation_proj = {
+        "returns": {
+            "amount": ((comp_raw or {}).get("returns") or {}).get("amount"),
+        },
+        "change_of_mind_returns": {
+            "note": ((comp_raw or {}).get("change_of_mind_returns") or {}).get("note"),
+        },
+        "where_to_track": {
+            "path": (((comp_raw or {}).get("where_to_track") or {}).get("path")),
+            "search_by": (((comp_raw or {}).get("where_to_track") or {}).get("search_by")),
+            "note": (((comp_raw or {}).get("where_to_track") or {}).get("note")),
+        },
+    } if isinstance(comp_raw, dict) else None
+
     result: dict[str, Any] = {
         "found": True,
         "incident": key,
@@ -948,8 +991,8 @@ def get_backship_claim_requirements(incident: str | None = None, **_: Any) -> di
         # Deliberately first: the deadline decides whether anything else matters.
         "act_within": deadline_block,
         "you_must_supply": documents,
-        "how_to_open": claims.get("how_to_open"),
-        "compensation": claims.get("compensation"),
+        "how_to_open": how_to_open_proj,
+        "compensation": compensation_proj,
         "content_version": (claims.get("meta", {}) or {}).get("version"),
     }
     if spec.get("trigger"):
@@ -957,8 +1000,11 @@ def get_backship_claim_requirements(incident: str | None = None, **_: Any) -> di
     if spec.get("critical"):
         result["critical"] = spec["critical"]
     if needs_certificate:
-        # The single most common reason a valid claim is refused.
-        result["certificate_warning"] = claims.get("certificate_of_non_receipt")
+        cert_raw = claims.get("certificate_of_non_receipt") or {}
+        result["certificate_warning"] = {
+            "common_mistake": cert_raw.get("common_mistake"),
+            "correct": cert_raw.get("correct"),
+        }
     return result
 
 
@@ -1242,5 +1288,12 @@ def public_tool_definitions() -> list[dict[str, Any]]:
 def call(name: str, arguments: dict[str, Any] | None) -> dict[str, Any]:
     """Dispatch a tool call. Raises KeyError for an unknown tool."""
     spec = TOOLS_BY_NAME[name]
+    args = dict(arguments or {})
+    allowed = set(spec.get("inputSchema", {}).get("properties", {}).keys())
+    unknown = set(args.keys()) - allowed - {"seller_id"}
+    if unknown:
+        raise ToolValidationError(
+            f"Unknown argument(s) for tool '{name}': {', '.join(sorted(unknown))}"
+        )
     handler: ToolHandler = spec["handler"]
-    return handler(**(arguments or {}))
+    return handler(**args)

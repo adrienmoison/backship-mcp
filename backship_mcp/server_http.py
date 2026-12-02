@@ -18,10 +18,11 @@ Then point the chat agent at http://127.0.0.1:8002/mcp
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import os
-import hmac
+import sys
 from typing import Any
 
 from fastapi import FastAPI, Request, Response
@@ -37,8 +38,44 @@ logger = logging.getLogger(__name__)
 app = FastAPI(title="BackShip MCP Server", version=SERVER_VERSION)
 
 # Optional shared-secret. If BACKSHIP_MCP_AUTH_TOKEN is set, callers must send
-# `Authorization: Bearer <token>`. Unset means open, which is fine locally.
+# `Authorization: Bearer <token>`. Unset means open, which is only permitted locally.
 _AUTH_TOKEN = os.environ.get("BACKSHIP_MCP_AUTH_TOKEN")
+
+
+@app.on_event("startup")
+async def _check_startup_security() -> None:
+    host_env = os.environ.get("HOST", "").strip().lower()
+    if host_env and host_env not in ("127.0.0.1", "localhost", "::1") and not _AUTH_TOKEN:
+        raise RuntimeError(
+            f"Refusing to start on non-local address '{host_env}' without BACKSHIP_MCP_AUTH_TOKEN set."
+        )
+    for i, arg in enumerate(sys.argv):
+        if arg in ("--host", "-h") and i + 1 < len(sys.argv):
+            h = sys.argv[i + 1].strip().lower()
+            if h not in ("127.0.0.1", "localhost", "::1") and not _AUTH_TOKEN:
+                raise RuntimeError(
+                    f"Refusing to start on non-local address '{h}' without BACKSHIP_MCP_AUTH_TOKEN set."
+                )
+
+
+def _is_local_address(host: str | None) -> bool:
+    if not host:
+        return True
+    return host in ("127.0.0.1", "::1", "localhost", "testclient")
+
+
+def _verify_auth(request: Request) -> bool:
+    if not _AUTH_TOKEN:
+        client_host = request.client.host if request.client else None
+        return _is_local_address(client_host)
+    try:
+        provided = request.headers.get("authorization", "")
+        expected = f"Bearer {_AUTH_TOKEN}"
+        return hmac.compare_digest(
+            provided.encode("utf-8", errors="ignore"), expected.encode("utf-8")
+        )
+    except (UnicodeEncodeError, ValueError, AttributeError, TypeError):
+        return False
 
 
 def _jsonrpc(request_id: Any, result: dict[str, Any]) -> dict[str, Any]:
@@ -59,19 +96,6 @@ def _text_result(payload: Any, is_error: bool = False) -> dict[str, Any]:
         "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, default=str)}],
         "isError": is_error,
     }
-
-
-def _verify_auth(request: Request) -> bool:
-    if not _AUTH_TOKEN:
-        return True
-    try:
-        provided = request.headers.get("authorization", "")
-        expected = f"Bearer {_AUTH_TOKEN}"
-        return hmac.compare_digest(
-            provided.encode("utf-8", errors="ignore"), expected.encode("utf-8")
-        )
-    except (UnicodeEncodeError, ValueError, AttributeError, TypeError):
-        return False
 
 
 @app.get("/health", response_model=None)
@@ -105,7 +129,7 @@ async def reload_data(request: Request) -> Response | dict[str, Any]:
         )
     try:
         data.reload()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         return Response(
             content=json.dumps({"status": "error", "message": str(exc)}),
             status_code=400,
@@ -174,7 +198,7 @@ async def mcp(request: Request) -> Response:
         else:
             try:
                 payload = _jsonrpc(request_id, _text_result(tools.call(name, arguments)))
-            except (TypeError, ValueError) as exc:
+            except tools.ToolValidationError as exc:
                 # Bad or missing arguments from the model. Reported as a tool
                 # error so the model can correct itself and retry.
                 payload = _jsonrpc(

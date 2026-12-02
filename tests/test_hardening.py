@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import os
 import pytest
 from fastapi.testclient import TestClient
-from backship_mcp import tools, data
+
+from backship_mcp import data, tools
 from backship_mcp.server_http import app
 
 
@@ -70,8 +70,8 @@ def test_pricing_argument_validation():
 
 def test_safe_yaml_reload(tmp_path, monkeypatch):
     # Setup temporary data directory with valid files copied or created
-    orig_dir = data.data_dir()
-    for name in ("rate_card.yaml", "coverage.yaml", "onboarding.yaml", "billing.yaml", "claims.yaml"):
+    orig_dir = data._DEFAULT_DATA_DIR
+    for name in ("rate_card.yaml", "coverage.yaml", "onboarding.yaml", "billing.yaml", "claims.yaml", "mock_sellers.yaml"):
         src = orig_dir / name
         if src.is_file():
             (tmp_path / name).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
@@ -88,4 +88,66 @@ def test_safe_yaml_reload(tmp_path, monkeypatch):
             data.reload()
     finally:
         bad_file.write_text(orig_content, encoding="utf-8")
+        monkeypatch.undo()
+        data.reload()
+
+
+def test_pricing_likely_billed_range_bounds():
+    res = tools.get_backship_pricing(destination_country="DE", product_type="laptop")
+    total = res["estimate_total_eur"]
+    low, high = res["likely_billed_range_eur"]
+    assert low < total < high
+    assert high < total * 1.5, f"High {high} should not exceed 1.5x total {total}"
+    assert low > total * 0.7, f"Low {low} should be within reasonable bound of total {total}"
+
+
+def test_unknown_argument_rejected_in_call():
+    with pytest.raises(tools.ToolValidationError, match="Unknown argument"):
+        tools.call("get_backship_pricing", {
+            "destination_country": "DE",
+            "product_type": "laptop",
+            "non_existent_arg": "some_value"
+        })
+
+
+def test_invalid_yaml_shape_rejected_in_reload(tmp_path, monkeypatch):
+    orig_dir = data._DEFAULT_DATA_DIR
+    for name in ("rate_card.yaml", "coverage.yaml", "onboarding.yaml", "billing.yaml", "claims.yaml", "mock_sellers.yaml"):
+        src = orig_dir / name
+        if src.is_file():
+            (tmp_path / name).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+
+    monkeypatch.setenv("BACKSHIP_MCP_DATA_DIR", str(tmp_path))
     data.reload()
+
+    # Bad shape: aliases is a string instead of a list
+    bad_file = tmp_path / "rate_card.yaml"
+    orig_content = bad_file.read_text(encoding="utf-8")
+    try:
+        bad_file.write_text(orig_content.replace("aliases: [phone", "aliases: 'phone'"), encoding="utf-8")
+        with pytest.raises(ValueError, match="Reload failed"):
+            data.reload()
+    finally:
+        bad_file.write_text(orig_content, encoding="utf-8")
+        monkeypatch.undo()
+        data.reload()
+
+
+def test_internal_error_masked_in_http_transport(client, monkeypatch):
+    # If a tool unexpectedly raises an internal exception (like FileNotFoundError or RuntimeError),
+    # the transport must return a clean, generic error without leaking file paths or exception details.
+    def broken_handler(**kwargs):
+        raise RuntimeError("Internal crash with /private/secret/path.py")
+
+    monkeypatch.setitem(tools.TOOLS_BY_NAME["check_backship_eligibility"], "handler", broken_handler)
+    res = client.post("/mcp", json={
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "check_backship_eligibility", "arguments": {"origin_country": "FR"}}
+    })
+    assert res.status_code == 200
+    content = res.json()["result"]["content"][0]["text"]
+    assert "secret/path" not in content
+    assert "failed unexpectedly" in content
+

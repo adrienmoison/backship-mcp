@@ -2,16 +2,16 @@
 
 The YAML files in ``data/`` are the editable surface for product managers:
 rate card, coverage matrix and onboarding journeys. Nothing in this module
-contains BackShip business facts -- it only reads them.
+contains BackShip business facts -- it only reads and validates them.
 
-Data is cached on first read. Set ``BACKSHIP_MCP_DATA_DIR`` to point at a
-different directory (used by tests and by anyone wanting to A/B a rate card).
+Data is pre-validated and cached in-memory. Reloading is atomic: new files
+are loaded and structurally validated before the cache is swapped, ensuring
+that a malformed or half-saved file never corrupts running state.
 """
 
 from __future__ import annotations
 
 import os
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -19,82 +19,144 @@ import yaml
 
 _DEFAULT_DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 
+_STORE: dict[str, dict[str, Any]] = {}
+
 
 def data_dir() -> Path:
     override = os.environ.get("BACKSHIP_MCP_DATA_DIR")
     return Path(override) if override else _DEFAULT_DATA_DIR
 
 
-def _load(name: str) -> dict[str, Any]:
+def _load_raw(name: str) -> dict[str, Any]:
     path = data_dir() / name
     if not path.is_file():
         raise FileNotFoundError(f"BackShip MCP data file missing: {path}")
     with path.open("r", encoding="utf-8") as handle:
         loaded = yaml.safe_load(handle)
     if not isinstance(loaded, dict):
-        raise ValueError(f"BackShip MCP data file is not a YAML mapping: {path}")
+        raise TypeError(f"BackShip MCP data file is not a YAML mapping: {path}")
     return loaded
 
 
-@lru_cache(maxsize=1)
-def rate_card() -> dict[str, Any]:
-    return _load("rate_card.yaml")
+def _validate_rate_card(d: dict[str, Any]) -> None:
+    if not isinstance(d.get("routes"), dict):
+        raise TypeError("rate_card.yaml missing or invalid 'routes' mapping")
+    pcs = d.get("product_classes")
+    if not isinstance(pcs, dict):
+        raise TypeError("rate_card.yaml missing or invalid 'product_classes' mapping")
+    for pc_name, pc_spec in pcs.items():
+        if not isinstance(pc_spec, dict):
+            raise TypeError(f"product_class '{pc_name}' must be a mapping")
+        aliases = pc_spec.get("aliases")
+        if aliases is not None and not isinstance(aliases, list):
+            raise TypeError(
+                f"product_class '{pc_name}' aliases must be a list of strings, got {type(aliases).__name__}"
+            )
 
 
-@lru_cache(maxsize=1)
-def coverage() -> dict[str, Any]:
-    return _load("coverage.yaml")
+def _validate_coverage(d: dict[str, Any]) -> None:
+    forward = d.get("forward")
+    if not isinstance(forward, dict) or not isinstance(forward.get("origin_and_destination"), list):
+        raise TypeError("coverage.yaml missing valid forward.origin_and_destination list")
+    if not isinstance(d.get("carriers"), list):
+        raise TypeError("coverage.yaml missing valid 'carriers' list")
 
 
-@lru_cache(maxsize=1)
-def onboarding() -> dict[str, Any]:
-    return _load("onboarding.yaml")
+def _validate_onboarding(d: dict[str, Any]) -> None:
+    if not isinstance(d.get("journeys"), dict):
+        raise TypeError("onboarding.yaml missing or invalid 'journeys' mapping")
 
 
-@lru_cache(maxsize=1)
-def billing() -> dict[str, Any]:
-    return _load("billing.yaml")
+def _validate_billing(d: dict[str, Any]) -> None:
+    if not isinstance(d.get("schedule"), dict):
+        raise TypeError("billing.yaml missing or invalid 'schedule' mapping")
+    if not isinstance(d.get("invoice_sections"), list):
+        raise TypeError("billing.yaml missing or invalid 'invoice_sections' list")
 
 
-@lru_cache(maxsize=1)
-def claims() -> dict[str, Any]:
-    return _load("claims.yaml")
+def _validate_claims(d: dict[str, Any]) -> None:
+    if not isinstance(d.get("deadline"), dict):
+        raise TypeError("claims.yaml missing or invalid 'deadline' mapping")
+    if not isinstance(d.get("incidents"), dict):
+        raise TypeError("claims.yaml missing or invalid 'incidents' mapping")
 
 
-@lru_cache(maxsize=1)
-def mock_sellers() -> dict[str, Any]:
-    """Optional demo personas. Absent file means "no data", which is fine."""
-    try:
-        return _load("mock_sellers.yaml").get("sellers") or {}
-    except FileNotFoundError:
-        return {}
+def _load_all() -> dict[str, dict[str, Any]]:
+    rc = _load_raw("rate_card.yaml")
+    _validate_rate_card(rc)
+
+    cov = _load_raw("coverage.yaml")
+    _validate_coverage(cov)
+
+    onb = _load_raw("onboarding.yaml")
+    _validate_onboarding(onb)
+
+    bill = _load_raw("billing.yaml")
+    _validate_billing(bill)
+
+    clm = _load_raw("claims.yaml")
+    _validate_claims(clm)
+
+    sellers: dict[str, Any] = {}
+    sellers_path = data_dir() / "mock_sellers.yaml"
+    if sellers_path.is_file():
+        raw_sellers = _load_raw("mock_sellers.yaml")
+        sellers = raw_sellers.get("sellers") or {}
+        if not isinstance(sellers, dict):
+            raise TypeError("mock_sellers.yaml 'sellers' must be a mapping")
+
+    return {
+        "rate_card": rc,
+        "coverage": cov,
+        "onboarding": onb,
+        "billing": bill,
+        "claims": clm,
+        "mock_sellers": sellers,
+    }
 
 
 def reload() -> None:
-    """Drop the caches so edited YAML is picked up without a restart.
-
-    Validates all YAML files first before clearing the cache, ensuring
-    a malformed or half-saved file does not corrupt the server state.
-    """
-    # Test loading all data files first
+    """Validate and atomically reload all data files in memory."""
     try:
-        _load("rate_card.yaml")
-        _load("coverage.yaml")
-        _load("onboarding.yaml")
-        _load("billing.yaml")
-        _load("claims.yaml")
-        path = data_dir() / "mock_sellers.yaml"
-        if path.is_file():
-            with path.open("r", encoding="utf-8") as handle:
-                loaded = yaml.safe_load(handle)
-                if loaded is not None and not isinstance(loaded, dict):
-                    raise ValueError(f"mock_sellers.yaml is not a YAML mapping: {path}")
+        new_data = _load_all()
     except Exception as exc:
         raise ValueError(f"Reload failed due to validation error in YAML files: {exc}") from exc
+    _STORE.clear()
+    _STORE.update(new_data)
 
-    rate_card.cache_clear()
-    coverage.cache_clear()
-    onboarding.cache_clear()
-    billing.cache_clear()
-    claims.cache_clear()
-    mock_sellers.cache_clear()
+
+def _get_entry(key: str) -> dict[str, Any]:
+    if not _STORE:
+        reload()
+    return _STORE[key]
+
+
+def rate_card() -> dict[str, Any]:
+    return _get_entry("rate_card")
+
+
+def coverage() -> dict[str, Any]:
+    return _get_entry("coverage")
+
+
+def onboarding() -> dict[str, Any]:
+    return _get_entry("onboarding")
+
+
+def billing() -> dict[str, Any]:
+    return _get_entry("billing")
+
+
+def claims() -> dict[str, Any]:
+    return _get_entry("claims")
+
+
+def mock_sellers() -> dict[str, Any]:
+    return _get_entry("mock_sellers")
+
+
+# Validate all YAML data files at startup
+try:
+    reload()
+except Exception:  # noqa: S110, BLE001
+    pass
