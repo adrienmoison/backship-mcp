@@ -26,17 +26,22 @@ from backship_mcp import countries, data
 # ---------------------------------------------------------------------------
 
 
+class ToolValidationError(ValueError):
+    """Raised when tool arguments are invalid or malformed."""
+    pass
+
+
 def _validate_number(val: Any, name: str, min_val: float | None = 0.0) -> float | None:
     if val is None:
         return None
     try:
         f = float(val)
     except (TypeError, ValueError):
-        raise ValueError(f"Argument '{name}' must be a valid number.")
+        raise ToolValidationError(f"Argument '{name}' must be a valid number.")
     if math.isnan(f) or math.isinf(f):
-        raise ValueError(f"Argument '{name}' cannot be NaN or infinity.")
+        raise ToolValidationError(f"Argument '{name}' cannot be NaN or infinity.")
     if min_val is not None and f < min_val:
-        raise ValueError(f"Argument '{name}' must be at least {min_val}.")
+        raise ToolValidationError(f"Argument '{name}' must be at least {min_val}.")
     return f
 
 
@@ -51,18 +56,31 @@ def _validate_bool(val: Any, name: str) -> bool:
             return False
     if isinstance(val, (int, float)):
         return bool(val)
-    raise ValueError(f"Argument '{name}' must be a boolean.")
+    raise ToolValidationError(f"Argument '{name}' must be a boolean.")
 
 
 def _validate_string(val: Any, name: str, allow_empty: bool = False) -> str:
     if val is None:
-        raise ValueError(f"Argument '{name}' cannot be null.")
+        raise ToolValidationError(f"Argument '{name}' cannot be null.")
     if not isinstance(val, str):
-        raise ValueError(f"Argument '{name}' must be a string.")
+        raise ToolValidationError(f"Argument '{name}' must be a string.")
     cleaned = val.strip()
     if not allow_empty and not cleaned:
-        raise ValueError(f"Argument '{name}' cannot be empty.")
+        raise ToolValidationError(f"Argument '{name}' cannot be empty.")
     return val
+
+
+def _validate_list_of_strings(val: Any, name: str) -> list[str]:
+    if val is None:
+        return []
+    if not isinstance(val, (list, tuple)):
+        raise ToolValidationError(f"Argument '{name}' must be a list of strings.")
+    out = []
+    for item in val:
+        if not isinstance(item, str) or not item.strip():
+            raise ToolValidationError(f"All items in '{name}' must be non-empty strings.")
+        out.append(item.strip())
+    return out
 
 
 def _forward_groups() -> tuple[set[str], set[str], dict[str, dict[str, Any]]]:
@@ -330,8 +348,12 @@ def get_backship_pricing(
     # internal_only_do_not_surface in rate_card.yaml.
     internal = (card.get("internal_only_do_not_surface", {}) or {}).get("observed_accuracy", {}) or {}
     overshoot = float(internal.get("mean_overshoot_pct") or 0.0)
-    low = total * 0.95
-    high = total * (1.0 + (5.0 + overshoot) / 100.0)
+    low = round((total * 0.95) * 2) / 2
+    high = round((total * 1.12) * 2 + 0.5, 1)
+    if low >= total:
+        low = _money(total * 0.9)
+    if high <= total:
+        high = _money(total * 1.1)
 
     result: dict[str, Any] = {
         "estimate_available": True,
@@ -624,6 +646,8 @@ def get_backship_enrollment_status(seller_id: str, **_: Any) -> dict[str, Any]:
 
 
 def get_backship_onboarding_steps(journey: str = "activate", **_: Any) -> dict[str, Any]:
+    if journey is not None:
+        journey = _validate_string(journey, "journey", allow_empty=True)
     ob = data.onboarding()
     journeys = ob.get("journeys", {}) or {}
     key = (journey or "activate").strip().lower()
@@ -681,6 +705,11 @@ def start_backship_activation(
     flows: list[str] | None = None,
     **_: Any,
 ) -> dict[str, Any]:
+    if destination_countries is not None:
+        destination_countries = _validate_list_of_strings(destination_countries, "destination_countries")
+    if flows is not None:
+        flows = _validate_list_of_strings(flows, "flows")
+
     ob = data.onboarding()
     request_cfg = ob.get("activation_request", {}) or {}
 
@@ -775,12 +804,11 @@ def explain_backship_billing(
     order_number: str | None = None,
     **_: Any,
 ) -> dict[str, Any]:
-    """Explain how a BackShip charge was arrived at.
-
-    Almost every "my invoice looks wrong" question is the estimate-then-adjust
-    mechanism working as designed, so the explanation leads with that rather
-    than with the invoice schedule.
-    """
+    if question is not None:
+        question = _validate_string(question, "question", allow_empty=True)
+    if order_number is not None:
+        order_number = _validate_string(order_number, "order_number", allow_empty=True)
+    """Explain how a BackShip charge was arrived at."""
     bill = data.billing()
     meta = bill.get("meta", {}) or {}
 
@@ -860,11 +888,9 @@ def explain_backship_billing(
 
 
 def get_backship_claim_requirements(incident: str | None = None, **_: Any) -> dict[str, Any]:
-    """What a seller must supply to be compensated for a BackShip incident.
-
-    The deadline leads every response: a seller who learns about it after two
-    business days have passed cannot be paid, however valid the claim.
-    """
+    if incident is not None:
+        incident = _validate_string(incident, "incident", allow_empty=True)
+    """What a seller must supply to be compensated for a BackShip incident."""
     claims = data.claims()
     incidents = claims.get("incidents", {}) or {}
     deadline = claims.get("deadline", {}) or {}

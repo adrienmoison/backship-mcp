@@ -118,15 +118,12 @@ async def reload_data(request: Request) -> Response | dict[str, Any]:
 async def mcp(request: Request) -> Response:
     headers = {"Content-Type": "application/json"}
 
-    if _AUTH_TOKEN:
-        provided = request.headers.get("authorization", "")
-        expected = f"Bearer {_AUTH_TOKEN}"
-        if not hmac.compare_digest(provided, expected):
-            return Response(
-                content=json.dumps(_jsonrpc_error(None, -32001, "Unauthorized")),
-                status_code=401,
-                media_type="application/json",
-            )
+    if not _verify_auth(request):
+        return Response(
+            content=json.dumps(_jsonrpc_error(None, -32001, "Unauthorized")),
+            status_code=401,
+            media_type="application/json",
+        )
 
     try:
         body = await request.json()
