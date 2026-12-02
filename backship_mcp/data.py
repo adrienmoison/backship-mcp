@@ -39,8 +39,19 @@ def _load_raw(name: str) -> dict[str, Any]:
 
 
 def _validate_rate_card(d: dict[str, Any]) -> None:
-    if not isinstance(d.get("routes"), dict):
+    routes = d.get("routes")
+    if not isinstance(routes, dict):
         raise TypeError("rate_card.yaml missing or invalid 'routes' mapping")
+    for r_key, r_spec in routes.items():
+        if not isinstance(r_spec, dict):
+            raise TypeError(f"route '{r_key}' must be a mapping")
+        prods = r_spec.get("products")
+        if not isinstance(prods, dict):
+            raise TypeError(f"route '{r_key}' products must be a mapping")
+        for prod_key, price in prods.items():
+            if isinstance(price, bool) or not isinstance(price, (int, float)):
+                raise TypeError(f"route '{r_key}' product '{prod_key}' price must be a number, got {price!r}")
+
     pcs = d.get("product_classes")
     if not isinstance(pcs, dict):
         raise TypeError("rate_card.yaml missing or invalid 'product_classes' mapping")
@@ -48,10 +59,26 @@ def _validate_rate_card(d: dict[str, Any]) -> None:
         if not isinstance(pc_spec, dict):
             raise TypeError(f"product_class '{pc_name}' must be a mapping")
         aliases = pc_spec.get("aliases")
-        if aliases is not None and not isinstance(aliases, list):
-            raise TypeError(
-                f"product_class '{pc_name}' aliases must be a list of strings, got {type(aliases).__name__}"
-            )
+        if aliases is not None:
+            if not isinstance(aliases, list):
+                raise TypeError(
+                    f"product_class '{pc_name}' aliases must be a list of strings, got {type(aliases).__name__}"
+                )
+            for alias in aliases:
+                if not isinstance(alias, str) or not alias.strip():
+                    raise TypeError(f"product_class '{pc_name}' alias must be a non-empty string, got {alias!r}")
+
+    surcharges = d.get("surcharges")
+    if surcharges is not None:
+        if not isinstance(surcharges, dict):
+            raise TypeError("rate_card.yaml 'surcharges' must be a mapping")
+        fuel = surcharges.get("fuel")
+        if fuel is not None:
+            if not isinstance(fuel, dict):
+                raise TypeError("rate_card.yaml surcharges.fuel must be a mapping")
+            fuel_val = fuel.get("value")
+            if fuel_val is not None and (isinstance(fuel_val, bool) or not isinstance(fuel_val, (int, float))):
+                raise TypeError(f"surcharges.fuel.value must be a number, got {fuel_val!r}")
 
 
 def _validate_coverage(d: dict[str, Any]) -> None:
@@ -155,8 +182,5 @@ def mock_sellers() -> dict[str, Any]:
     return _get_entry("mock_sellers")
 
 
-# Validate all YAML data files at startup
-try:
-    reload()
-except Exception:  # noqa: S110, BLE001
-    pass
+# Validate all YAML data files at startup; fail immediately if invalid
+reload()

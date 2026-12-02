@@ -1290,7 +1290,7 @@ def call(name: str, arguments: dict[str, Any] | None) -> dict[str, Any]:
     spec = TOOLS_BY_NAME[name]
     args = dict(arguments or {})
     allowed = set(spec.get("inputSchema", {}).get("properties", {}).keys())
-    unknown = set(args.keys()) - allowed - {"seller_id"}
+    unknown = set(args.keys()) - allowed
     if unknown:
         raise ToolValidationError(
             f"Unknown argument(s) for tool '{name}': {', '.join(sorted(unknown))}"

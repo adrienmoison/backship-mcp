@@ -10,14 +10,26 @@ from backship_mcp.server_http import app
 
 
 @pytest.fixture
-def client():
+def client(monkeypatch):
+    monkeypatch.setenv("BACKSHIP_MCP_ALLOW_UNAUTHENTICATED", "1")
     return TestClient(app)
 
 
-def test_health_and_reload_auth(client):
+def test_health_and_reload_auth(client, monkeypatch):
     import backship_mcp.server_http as sh
     old_token = sh._AUTH_TOKEN
     try:
+        # 1. Unauthenticated opt-out disabled and no token set -> 401
+        sh._AUTH_TOKEN = None
+        monkeypatch.delenv("BACKSHIP_MCP_ALLOW_UNAUTHENTICATED", raising=False)
+        assert client.get("/health").status_code == 401
+        assert client.post("/mcp", json={}).status_code == 401
+
+        # 2. Unauthenticated explicitly allowed -> 200
+        monkeypatch.setenv("BACKSHIP_MCP_ALLOW_UNAUTHENTICATED", "1")
+        assert client.get("/health").status_code == 200
+
+        # 3. Token set -> requires valid token even if allow_unauthenticated is set
         sh._AUTH_TOKEN = "secret123"
 
         res = client.get("/health")

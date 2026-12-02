@@ -22,7 +22,7 @@ import hmac
 import json
 import logging
 import os
-import sys
+from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, Request, Response
@@ -35,39 +35,29 @@ SERVER_VERSION = "0.1.0"
 
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="BackShip MCP Server", version=SERVER_VERSION)
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Validate YAML data files at startup; fails fast if data is corrupted
+    data.reload()
+    yield
+
+
+app = FastAPI(title="BackShip MCP Server", version=SERVER_VERSION, lifespan=lifespan)
 
 # Optional shared-secret. If BACKSHIP_MCP_AUTH_TOKEN is set, callers must send
-# `Authorization: Bearer <token>`. Unset means open, which is only permitted locally.
+# `Authorization: Bearer <token>`. Unauthenticated requests are rejected unless
+# explicitly opted out via BACKSHIP_MCP_ALLOW_UNAUTHENTICATED=1 (e.g. for local dev/testing).
 _AUTH_TOKEN = os.environ.get("BACKSHIP_MCP_AUTH_TOKEN")
 
 
-@app.on_event("startup")
-async def _check_startup_security() -> None:
-    host_env = os.environ.get("HOST", "").strip().lower()
-    if host_env and host_env not in ("127.0.0.1", "localhost", "::1") and not _AUTH_TOKEN:
-        raise RuntimeError(
-            f"Refusing to start on non-local address '{host_env}' without BACKSHIP_MCP_AUTH_TOKEN set."
-        )
-    for i, arg in enumerate(sys.argv):
-        if arg in ("--host", "-h") and i + 1 < len(sys.argv):
-            h = sys.argv[i + 1].strip().lower()
-            if h not in ("127.0.0.1", "localhost", "::1") and not _AUTH_TOKEN:
-                raise RuntimeError(
-                    f"Refusing to start on non-local address '{h}' without BACKSHIP_MCP_AUTH_TOKEN set."
-                )
-
-
-def _is_local_address(host: str | None) -> bool:
-    if not host:
-        return True
-    return host in ("127.0.0.1", "::1", "localhost", "testclient")
+def _allow_unauthenticated() -> bool:
+    return os.environ.get("BACKSHIP_MCP_ALLOW_UNAUTHENTICATED", "").strip().lower() in ("1", "true", "yes")
 
 
 def _verify_auth(request: Request) -> bool:
     if not _AUTH_TOKEN:
-        client_host = request.client.host if request.client else None
-        return _is_local_address(client_host)
+        return _allow_unauthenticated()
     try:
         provided = request.headers.get("authorization", "")
         expected = f"Bearer {_AUTH_TOKEN}"
