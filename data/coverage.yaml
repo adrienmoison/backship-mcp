@@ -47,10 +47,9 @@ forward:
     - code: US
       name: United States
       reason: >-
-        BackShip outbound shipping is effectively unavailable in the US: it was
-        discontinued in favour of ShipStation, and 2025 attachment was 0.4%
-        (6k of 1.26M parcels). US sellers CAN still use BackShip for returns
-        and trade-in. This is a known strategic gap, not an oversight.
+        BackShip forward shipping is not available in the US: it was
+        discontinued in favour of ShipStation. US sellers can still use
+        BackShip for returns and trade-in.
       returns_and_trade_in_available: true
       confidence: medium
 
@@ -101,19 +100,12 @@ carriers_note: >-
 collection_points:
   - country: GB
     carrier: DPD
-    seller_adoption_pct: 29.30
-    listing_adoption_pct: 24.90
-    measured: Week of 24-30 August 2026
     confidence: high
   - country: FR
     carrier: Chronopost
-    seller_adoption_pct: 22.74
-    listing_adoption_pct: 7.72
-    measured: Week of 24-30 August 2026
     confidence: high
     note: >-
-      In France, seller adoption far outruns listing coverage (22.7% vs 7.7%),
-      so sellers switch it on but it rarely reaches their listings.
+      Collection point delivery is available for eligible shipments in France via Chronopost.
 collection_points_note: >-
   Collection points are only available to sellers already subscribed to
   BackShip. They are configured like any other delivery option, with no extra
@@ -142,17 +134,14 @@ structural_exclusions:
     reason: >-
       These sellers use their own carrier contracts and there is currently no
       technical path to switch them to BackShip labels.
-    share_of_volume_pct: 24
   - id: us_apac_origin
     label: Sellers based in the US or APAC
     reason: No competitive BackShip offering exists for these origins today.
-    share_of_volume_pct: 18
   - id: accessories_only
     label: Sellers shipping mainly accessories
     reason: >-
       Accessories need low-cost small-parcel services (tracked-letter type)
       that BackShip does not currently offer.
-    share_of_volume_pct: 12
   - id: multi_marketplace_consolidated
     label: Sellers wanting one shipping setup across all marketplaces
     reason: >-

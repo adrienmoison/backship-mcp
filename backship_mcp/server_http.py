@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import hmac
 from typing import Any
 
 from fastapi import FastAPI, Request, Response
@@ -60,8 +61,22 @@ def _text_result(payload: Any, is_error: bool = False) -> dict[str, Any]:
     }
 
 
-@app.get("/health")
-async def health() -> dict[str, Any]:
+def _verify_auth(request: Request) -> bool:
+    if not _AUTH_TOKEN:
+        return True
+    provided = request.headers.get("authorization", "")
+    expected = f"Bearer {_AUTH_TOKEN}"
+    return hmac.compare_digest(provided, expected)
+
+
+@app.get("/health", response_model=None)
+async def health(request: Request) -> Response | dict[str, Any]:
+    if not _verify_auth(request):
+        return Response(
+            content=json.dumps(_jsonrpc_error(None, -32001, "Unauthorized")),
+            status_code=401,
+            media_type="application/json",
+        )
     return {
         "status": "ok",
         "server": SERVER_NAME,
@@ -71,13 +86,26 @@ async def health() -> dict[str, Any]:
     }
 
 
-@app.post("/reload")
-async def reload_data() -> dict[str, Any]:
+@app.post("/reload", response_model=None)
+async def reload_data(request: Request) -> Response | dict[str, Any]:
     """Re-read the YAML data files without restarting the process.
 
     Convenience for product work: edit a rate card, POST here, test again.
     """
-    data.reload()
+    if not _verify_auth(request):
+        return Response(
+            content=json.dumps(_jsonrpc_error(None, -32001, "Unauthorized")),
+            status_code=401,
+            media_type="application/json",
+        )
+    try:
+        data.reload()
+    except Exception as exc:
+        return Response(
+            content=json.dumps({"status": "error", "message": str(exc)}),
+            status_code=400,
+            media_type="application/json",
+        )
     return {"status": "reloaded", "rate_card_version": (data.rate_card().get("meta", {}) or {}).get("version")}
 
 
@@ -87,7 +115,8 @@ async def mcp(request: Request) -> Response:
 
     if _AUTH_TOKEN:
         provided = request.headers.get("authorization", "")
-        if provided != f"Bearer {_AUTH_TOKEN}":
+        expected = f"Bearer {_AUTH_TOKEN}"
+        if not hmac.compare_digest(provided, expected):
             return Response(
                 content=json.dumps(_jsonrpc_error(None, -32001, "Unauthorized")),
                 status_code=401,
@@ -143,7 +172,7 @@ async def mcp(request: Request) -> Response:
         else:
             try:
                 payload = _jsonrpc(request_id, _text_result(tools.call(name, arguments)))
-            except TypeError as exc:
+            except (TypeError, ValueError) as exc:
                 # Bad or missing arguments from the model. Reported as a tool
                 # error so the model can correct itself and retry.
                 payload = _jsonrpc(

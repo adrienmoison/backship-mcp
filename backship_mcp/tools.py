@@ -16,6 +16,7 @@ Design rules enforced here:
 
 from __future__ import annotations
 
+import math
 from typing import Any, Callable
 
 from backship_mcp import countries, data
@@ -23,6 +24,45 @@ from backship_mcp import countries, data
 # ---------------------------------------------------------------------------
 # Shared helpers
 # ---------------------------------------------------------------------------
+
+
+def _validate_number(val: Any, name: str, min_val: float | None = 0.0) -> float | None:
+    if val is None:
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        raise ValueError(f"Argument '{name}' must be a valid number.")
+    if math.isnan(f) or math.isinf(f):
+        raise ValueError(f"Argument '{name}' cannot be NaN or infinity.")
+    if min_val is not None and f < min_val:
+        raise ValueError(f"Argument '{name}' must be at least {min_val}.")
+    return f
+
+
+def _validate_bool(val: Any, name: str) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        lower = val.strip().lower()
+        if lower in ("true", "1", "yes", "on"):
+            return True
+        if lower in ("false", "0", "no", "off"):
+            return False
+    if isinstance(val, (int, float)):
+        return bool(val)
+    raise ValueError(f"Argument '{name}' must be a boolean.")
+
+
+def _validate_string(val: Any, name: str, allow_empty: bool = False) -> str:
+    if val is None:
+        raise ValueError(f"Argument '{name}' cannot be null.")
+    if not isinstance(val, str):
+        raise ValueError(f"Argument '{name}' must be a string.")
+    cleaned = val.strip()
+    if not allow_empty and not cleaned:
+        raise ValueError(f"Argument '{name}' cannot be empty.")
+    return val
 
 
 def _forward_groups() -> tuple[set[str], set[str], dict[str, dict[str, Any]]]:
@@ -97,6 +137,12 @@ def get_backship_pricing(
     include_premium_protection: bool = False,
     **_: Any,
 ) -> dict[str, Any]:
+    destination_country = _validate_string(destination_country, "destination_country")
+    product_type = _validate_string(product_type, "product_type")
+    origin_country = _validate_string(origin_country, "origin_country")
+    declared_value_eur = _validate_number(declared_value_eur, "declared_value_eur", min_val=0.0)
+    include_premium_protection = _validate_bool(include_premium_protection, "include_premium_protection")
+
     card = data.rate_card()
     meta = card.get("meta", {}) or {}
     billing = card.get("billing_model", {}) or {}
@@ -328,6 +374,16 @@ def check_backship_eligibility(
     uses_logistics_integrator: bool | None = None,
     **_: Any,
 ) -> dict[str, Any]:
+    origin_country = _validate_string(origin_country, "origin_country")
+    if destination_country is not None:
+        destination_country = _validate_string(destination_country, "destination_country")
+    if fulfilment_model is not None:
+        fulfilment_model = _validate_string(fulfilment_model, "fulfilment_model")
+    if product_category is not None:
+        product_category = _validate_string(product_category, "product_category")
+    if uses_logistics_integrator is not None:
+        uses_logistics_integrator = _validate_bool(uses_logistics_integrator, "uses_logistics_integrator")
+
     cov = data.coverage()
     origin = countries.resolve(origin_country)
     if origin is None:

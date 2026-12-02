@@ -71,7 +71,27 @@ def mock_sellers() -> dict[str, Any]:
 
 
 def reload() -> None:
-    """Drop the caches so edited YAML is picked up without a restart."""
+    """Drop the caches so edited YAML is picked up without a restart.
+
+    Validates all YAML files first before clearing the cache, ensuring
+    a malformed or half-saved file does not corrupt the server state.
+    """
+    # Test loading all data files first
+    try:
+        _load("rate_card.yaml")
+        _load("coverage.yaml")
+        _load("onboarding.yaml")
+        _load("billing.yaml")
+        _load("claims.yaml")
+        path = data_dir() / "mock_sellers.yaml"
+        if path.is_file():
+            with path.open("r", encoding="utf-8") as handle:
+                loaded = yaml.safe_load(handle)
+                if loaded is not None and not isinstance(loaded, dict):
+                    raise ValueError(f"mock_sellers.yaml is not a YAML mapping: {path}")
+    except Exception as exc:
+        raise ValueError(f"Reload failed due to validation error in YAML files: {exc}") from exc
+
     rate_card.cache_clear()
     coverage.cache_clear()
     onboarding.cache_clear()
